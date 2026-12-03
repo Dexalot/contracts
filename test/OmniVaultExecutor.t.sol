@@ -60,7 +60,7 @@ contract OmniVaultExecutorTest is Test {
     function test_Initialize_SetsCorrectRoles() public {
         assertTrue(executor.hasRole(executor.DEFAULT_ADMIN_ROLE(), ADMIN));
         assertTrue(executor.hasRole(executor.OMNITRADER_ROLE(), omniTrader));
-        assertEq(executor.VERSION(), bytes32("1.2.1"));
+        assertEq(executor.VERSION(), bytes32("1.2.2"));
     }
 
     function test_Initialize_RevertIf_ZeroAddress() public {
@@ -622,8 +622,8 @@ contract OmniVaultExecutorTest is Test {
     }
 
     function testFuzz_TopupGas_RevertIf_TooSoon(uint256 timePassed) public {
-        // Assume less than 7 days have passed
-        vm.assume(timePassed < 7 days);
+        // Assume less than 1 day has passed
+        vm.assume(timePassed < 1 days);
 
         // First topup to initialize `prevGasTopupTs`
         vm.warp(block.timestamp + 7 days + 1);

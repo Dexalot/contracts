@@ -13,6 +13,7 @@ import {
     MockToken,
     MainnetRFQ,
     ILayerZeroEndpointV2,
+    LzV2App,
     SolPortfolioBridgeMock,
 } from "../typechain-types"
 
@@ -32,6 +33,7 @@ describe("Mainnet RFQ Portfolio Bridge Main to Portfolio Bridge Main", () => {
     let portfolioBridgeAvax: PortfolioBridgeMain;
     let portfolioBridgeArb: PortfolioBridgeMain;
     let portfolioBridgeGun: PortfolioBridgeMain;
+    let lzAppGun: LzV2App;
     // let portfolioBridgeSub: PortfolioBridgeSub;
     let porfolioBridgeSol: SolPortfolioBridgeMock;
 
@@ -86,6 +88,7 @@ describe("Mainnet RFQ Portfolio Bridge Main to Portfolio Bridge Main", () => {
         portfolioBridgeAvax = portfolioContracts.portfolioBridgeAvax;
         portfolioBridgeArb = portfolioContracts.portfolioBridgeArb;
         portfolioBridgeGun = portfolioContracts.portfolioBridgeGun;
+        lzAppGun = portfolioContracts.lzAppGun;
         //portfolioBridgeSub = portfolioContracts.portfolioBridgeSub;
 
         const lzEndpointAvax = portfolioContracts.lzEndpointAvax as ILayerZeroEndpointV2;
@@ -341,7 +344,7 @@ describe("Mainnet RFQ Portfolio Bridge Main to Portfolio Bridge Main", () => {
                  customdata: Utils.emptyCustomData()
         };
 
-        const value = await portfolioBridgeGun.getBridgeFee(bridge0, cChain.chainListOrgId, ethers.constants.HashZero, 0, traderAddress, Utils.emptyOptions());
+        const value = await f.getCCTradeBridgeFee(lzAppGun, cChain.chainListOrgId);
 
         const tx = await portfolioBridgeGun.sendXChainMessage(cChain.chainListOrgId, bridge0, xfer1, traderAddress, {value: value});
         const receipt: any = await tx.wait();
@@ -412,7 +415,7 @@ describe("Mainnet RFQ Portfolio Bridge Main to Portfolio Bridge Main", () => {
 
         //Enable USDC for CCTRADE at gunzilla for destination arb
         await portfolioBridgeGun.enableXChainSwapDestination(usdcDetails.symbolbytes32, arbitrumChain.chainListOrgId, Utils.addressToBytes32(usdcArb.address));
-        const value = await portfolioBridgeGun.getBridgeFee(bridge0, arbitrumChain.chainListOrgId, ethers.constants.HashZero, 0, traderAddress, Utils.emptyOptions());
+        const value = await f.getCCTradeBridgeFee(lzAppGun, arbitrumChain.chainListOrgId);
 
         // succeed
         const tx = await portfolioBridgeGun.sendXChainMessage(arbitrumChain.chainListOrgId, bridge0, xfer1, traderAddress, {value: value});

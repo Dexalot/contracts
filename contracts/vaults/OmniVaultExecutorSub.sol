@@ -79,7 +79,7 @@ contract OmniVaultExecutorSub is OmniVaultExecutor, IOmniVaultExecutorSub {
     }
 
     function VERSION() external pure virtual override returns (bytes32) {
-        return bytes32("1.2.1");
+        return bytes32("1.2.5");
     }
 
     /**

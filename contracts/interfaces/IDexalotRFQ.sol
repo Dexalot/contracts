@@ -58,5 +58,12 @@ interface IDexalotRFQ {
 
     function simpleSwap(Order calldata order, bytes calldata signature) external payable;
 
+    function intentSwap(
+        Order calldata order,
+        bytes calldata signature,
+        uint256 makerAmount,
+        uint256 takerAmount
+    ) external payable;
+
     receive() external payable;
 }

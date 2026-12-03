@@ -30,7 +30,7 @@ contract DelayedTransfers is Initializable, AccessControlEnumerableUpgradeable, 
     // Reserved bits for PortfolioBridge specific customdata
     uint144 private constant RESERVED_BITS = 16;
 
-    bytes32 public constant VERSION = bytes32("3.0.2");
+    bytes32 public constant VERSION = bytes32("3.0.4");
 
     event DelayedTransfer(string action, bytes32 id, IPortfolio.XFER xfer);
     event DelayPeriodUpdated(uint256 period);

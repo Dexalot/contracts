@@ -44,7 +44,10 @@ import {
     OmniVaultExecutor,
     OmniVaultExecutorMain,
     DexalotRFQ,
-    OmniVault
+    OmniVault,
+    FeeCollector,
+    BuybackVault,
+    AlotBurner
 } from '../typechain-types'
 import { Options } from '@layerzerolabs/lz-v2-utilities'
 // import { NativeMinterMock } from "../typechain-types/contracts/mocks";
@@ -96,7 +99,16 @@ interface PortfolioContracts {
     lzAppSub: LzV2App,
     mainnetRFQ: MainnetRFQ,
     dexalotRouter: DexalotRouter,
-    alot: MockToken
+    alot: MockToken,
+    feeCollector: FeeCollector,
+    buybackVault: BuybackVault,
+    alotBurner: AlotBurner
+}
+
+interface FeeTreasuryContracts {
+    feeCollector: FeeCollector,
+    buybackVault: BuybackVault,
+    alotBurner: AlotBurner
 }
 
 interface MultiPortfolioContracts {
@@ -611,6 +623,13 @@ export const deployCompletePortfolio = async (addMainnetAlot= false, mockLzEndPo
     const gasStation = await deployGasStation(portfolioSub);
     const portfolioMinter = await deployPortfolioMinterMock(portfolioSub, ethers.constants.AddressZero);
 
+    // Fees go to the FeeCollector rather than an EOA, so every fixture based test exercises the real
+    // path end to end: trade -> safeTransferFee -> collector -> closeEpoch -> treasury + buyback vault.
+    // alot is a MockToken standing in for the mainnet ALOT the burner would hold. That is enough to
+    // construct the burner and to test the bridge leg, but not to call burn().
+    const { feeCollector, buybackVault, alotBurner } =
+        await deployFeeTreasury(portfolioSub, portfolioSubHelper, alot.address);
+
     return {
         portfolioMainnet: portfolioMainnet,
         portfolioSub,
@@ -627,7 +646,10 @@ export const deployCompletePortfolio = async (addMainnetAlot= false, mockLzEndPo
         lzAppSub: lzV2AppSubnet,
         mainnetRFQ: mainnetRFQ,
         dexalotRouter,
-        alot
+        alot,
+        feeCollector,
+        buybackVault,
+        alotBurner
     }
 }
 
@@ -813,6 +835,13 @@ export const withdrawTokenToDst = async (portfolio: PortfolioSub, from:SignerWit
 }
 
 
+// PortfolioBridge.getBridgeFee always quotes a DEPOSIT sized message. A CCTRADE payload carries an extra
+// 20 bytes for the destination MainnetRFQ, so it quotes higher and funding an xChainSwap off the
+// PortfolioBridge quote underpays it into PB-IUMF-01. Quote the bridge app directly for the CCTRADE type.
+export const getCCTradeBridgeFee = async (lzApp: LzV2App, dstChainListOrgChainId: number): Promise<BigNumber> => {
+    return lzApp["getBridgeFee(uint32,uint8)"](dstChainListOrgChainId, 2);
+}
+
 export const setHardhatBalance = async (trader: SignerWithAddress, newBalance: BigNumber) => {
     const newBalanceHex = newBalance.toHexString().replace("0x0", "0x");
     await ethers.provider.send("hardhat_setBalance", [
@@ -968,4 +997,114 @@ export const latestTime = async (): Promise<number> => {
     const currentBlockNumber = await ethers.provider.getBlockNumber();
     const currentBlock = await ethers.provider.getBlock(currentBlockNumber);
     return currentBlock.timestamp;
+}
+
+
+// ------------------------------------------------------------------------------------------------
+// Fee treasury: FeeCollector -> BuybackVault -> AlotBurner
+// Wired by deployCompletePortfolio, so PortfolioSub.feeAddress is the collector contract rather than
+// the feeSafe EOA and every fixture based test routes its trading fees through the real fee path.
+// A test asserting on fee balances should read portfolioContracts.feeCollector, not feeSafe, and must
+// not call setFeeAddress with an EOA or it bypasses the collector entirely.
+// ------------------------------------------------------------------------------------------------
+
+/**
+ * The burner belongs on the mainnet, where ALOT is the real ERC20Burnable DexalotToken. Passing a
+ * MockToken here is fine for deployment and for the bridge leg, but burn() will revert because a
+ * MockToken cannot burn. Use deployDexalotToken when a test needs an actual supply reduction.
+ */
+export const deployAlotBurner = async (alotTokenAddress: string): Promise<AlotBurner> => {
+    const AlotBurner = await ethers.getContractFactory("AlotBurner");
+    const alotBurner = await AlotBurner.deploy(alotTokenAddress) as AlotBurner;
+    await alotBurner.deployed();
+    return alotBurner;
+}
+
+export const deployBuybackVault = async (portfolioSub: PortfolioSub, burnerAddress: string,
+    incentiveDistributor: string, admin?: string, burnChainId = cChain.chainListOrgId): Promise<BuybackVault> => {
+    const { owner } = await getAccounts();
+    const BuybackVault = await ethers.getContractFactory("BuybackVault");
+    // burner and burnChainId are immutables, hence constructorArgs and the unsafeAllow flags
+    const buybackVault = await upgrades.deployProxy(BuybackVault,
+        [portfolioSub.address, incentiveDistributor, admin ?? owner.address], {
+        kind: "transparent",
+        constructorArgs: [burnerAddress, burnChainId],
+        unsafeAllow: ["constructor", "state-variable-immutable"],
+    }) as BuybackVault;
+    await buybackVault.deployed();
+    return buybackVault;
+}
+
+export const deployFeeCollector = async (portfolioSub: PortfolioSub, treasury: string, buybackVault: string,
+    weeklyOpexBudget = "60000", genesis?: number, admin?: string): Promise<FeeCollector> => {
+    const { owner } = await getAccounts();
+    const FeeCollector = await ethers.getContractFactory("FeeCollector");
+    // genesis anchors the weekly epoch grid. initialize rejects a future value, which would make
+    // currentEpoch underflow, and anything a full epoch or more in the past, which would leave an
+    // epoch already owed at deployment. Defaults to now so nothing is closeable immediately.
+    const genesisTs = genesis ?? await latestTime();
+    const feeCollector = await upgrades.deployProxy(FeeCollector,
+        [portfolioSub.address, treasury, buybackVault, Utils.parseUnits(weeklyOpexBudget, 18), genesisTs,
+            admin ?? owner.address],
+        { kind: "transparent" }) as FeeCollector;
+    await feeCollector.deployed();
+    return feeCollector;
+}
+
+/**
+ * Deploys the three contracts and performs every wiring step the deployment checklist requires:
+ * repoints feeAddress, grants AUCTION_TRANSFER_ROLE so a token in auction cannot block the weekly
+ * close, and registers both contracts as admin accounts for rates so their own trades do not pay
+ * fees back into the collector.
+ *
+ * Takes the individual contracts rather than a PortfolioContracts bundle because deployCompletePortfolio
+ * calls it before that bundle has been assembled.
+ */
+export const deployFeeTreasury = async (portfolioSub: PortfolioSub, portfolioSubHelper: PortfolioSubHelper,
+    alotTokenAddress: string, treasury?: string, incentiveDistributor?: string,
+    weeklyOpexBudget = "60000"): Promise<FeeTreasuryContracts> => {
+    const { treasurySafe, other2 } = await getAccounts();
+
+    const alotBurner = await deployAlotBurner(alotTokenAddress);
+    const buybackVault = await deployBuybackVault(portfolioSub, alotBurner.address,
+        incentiveDistributor ?? other2.address);
+    const feeCollector = await deployFeeCollector(portfolioSub, treasury ?? treasurySafe.address,
+        buybackVault.address, weeklyOpexBudget);
+
+    await portfolioSub.setFeeAddress(feeCollector.address);
+    await portfolioSub.grantRole(await portfolioSub.AUCTION_TRANSFER_ROLE(), feeCollector.address);
+    await portfolioSubHelper.addAdminAccountForRates(feeCollector.address, "Fee Collector");
+    await portfolioSubHelper.addAdminAccountForRates(buybackVault.address, "Buyback Vault");
+
+    return { feeCollector, buybackVault, alotBurner };
+}
+
+/**
+ * Prices every symbol at the given USD value, 1e18 scale, and sets the opex draw order.
+ */
+export const setFeeCollectorPrices = async (feeCollector: FeeCollector, symbols: string[],
+    usdPrices: string[], opexOrder?: string[]): Promise<void> => {
+    await feeCollector.setPrices(symbols, usdPrices.map((p) => Utils.parseUnits(p, 18)));
+    if (opexOrder) {
+        await feeCollector.setOpexOrder(opexOrder);
+    }
+}
+
+/**
+ * Lets the buyback vault forward TradePairs order selectors, the same dispatch the OmniVaults use.
+ * Only order placement and cancellation belong here. The dispatcher authorises a selector and never
+ * its arguments, so whitelisting transferToken, bulkTransferTokens, withdrawToken or withdrawNative
+ * would let the converter move the vault's entire balance anywhere.
+ */
+export const wireBuybackVaultToTradePairs = async (buybackVault: BuybackVault, tradePairs: TradePairs,
+    converter: string): Promise<void> => {
+    await buybackVault.grantRole(await buybackVault.CONVERTER_ROLE(), converter);
+    await buybackVault.setTrustedContract(tradePairs.address, true);
+    const selectors = [
+        tradePairs.interface.getSighash("addNewOrder"),
+        tradePairs.interface.getSighash("addOrderList"),
+        tradePairs.interface.getSighash("cancelOrder"),
+        tradePairs.interface.getSighash("cancelOrderList"),
+    ];
+    await buybackVault.setWhitelistedFunctions(selectors, selectors.map(() => tradePairs.address));
 }

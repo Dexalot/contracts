@@ -314,4 +314,89 @@ describe("PortfolioSubHelper", () => {
         expect(rates.maker).to.be.equal(14 * 10);
         expect(rates.taker).to.be.equal(20 * 10);
     })
+
+    it("Should manage the taker fee cap correctly", async () => {
+        const TENK = 100000;                     // 100% in the rate scale
+        const takerRate = defaultTaker * 10;     // getRates scales bps by 10, so 30 bps -> 300
+
+        // defaults to no collector
+        let rates = await portfolioSubHelper.getRates(trader1.address, trader2.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(ethers.constants.AddressZero);
+        expect(rates.collectorRate).to.be.equal(0);
+
+        // fail for non admin
+        await expect(portfolioSubHelper.connect(trader1).setTakerFeeCap(AVAX, trader1.address, TENK))
+            .to.be.revertedWith("AccessControl");
+        await expect(portfolioSubHelper.setTakerFeeCap(AVAX, ethers.constants.AddressZero, TENK))
+            .to.be.revertedWith("P-ZADDR-01");
+        await expect(portfolioSubHelper.setTakerFeeCap(AVAX, trader1.address, TENK + 1))
+            .to.be.revertedWith("P-BPSH-01");
+
+        // 2.5 bps, a cap finer than a whole basis point, expressible only in the TENK scale
+        await expect(portfolioSubHelper.setTakerFeeCap(AVAX, trader1.address, 25))
+            .to.emit(portfolioSubHelper, "RateChanged")
+            .withArgs("TAKER_FEE_COLLECTOR", "SET", trader1.address, AVAX, 0, 25);
+        expect(await portfolioSubHelper.takerFeeCapBps(AVAX, trader1.address)).to.be.equal(25);
+
+        // applies only when that address is the maker, and resolves to min(cap, takerRate)
+        rates = await portfolioSubHelper.getRates(trader1.address, trader2.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(trader1.address);
+        expect(rates.collectorRate).to.be.equal(25);
+
+        rates = await portfolioSubHelper.getRates(trader2.address, trader1.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(ethers.constants.AddressZero);
+        expect(rates.collectorRate).to.be.equal(0);
+
+        // scoped per tradepair
+        rates = await portfolioSubHelper.getRates(trader1.address, trader2.address, ALOT, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(ethers.constants.AddressZero);
+        expect(rates.collectorRate).to.be.equal(0);
+
+        // several collectors can coexist on one pair, each with its own cap. A 100% cap resolves down
+        // to the taker rate, so a collector can never be paid more than the taker actually parted with.
+        await portfolioSubHelper.setTakerFeeCap(AVAX, trader2.address, TENK);
+        rates = await portfolioSubHelper.getRates(trader2.address, trader1.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(trader2.address);
+        expect(rates.collectorRate).to.be.equal(takerRate);
+        rates = await portfolioSubHelper.getRates(trader1.address, trader2.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.collectorRate).to.be.equal(25);
+
+        // a cap does not disturb the maker/taker rates themselves
+        expect(rates.maker).to.be.equal(defaultMaker * 10);
+        expect(rates.taker).to.be.equal(takerRate);
+
+        // the cap follows the resolved taker rate, so a rebated taker caps the collector too.
+        // maker and taker have to be different addresses, a self trade designates no collector at all
+        await portfolioSubHelper.addVolumeBasedRebates([trader1.address], [0], [takerRebates[0]]);
+        rates = await portfolioSubHelper.getRates(trader2.address, trader1.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.collectorRate).to.be.equal(rates.taker, "cap should follow the rebated taker rate");
+
+        // and a maker taking its own order is never paid out of its own taker fee
+        rates = await portfolioSubHelper.getRates(trader2.address, trader2.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(ethers.constants.AddressZero, "self trade designated a collector");
+        expect(rates.collectorRate).to.be.equal(0, "self trade earned a collector rate");
+
+        // an admin taker pays nothing, so there is no fee to cap and no collector
+        await portfolioSubHelper.addAdminAccountForRates(trader1.address, "trader1");
+        rates = await portfolioSubHelper.getRates(trader2.address, trader1.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.taker).to.be.equal(0);
+        expect(rates.takerFeeCollector).to.be.equal(ethers.constants.AddressZero);
+        expect(rates.collectorRate).to.be.equal(0);
+        await portfolioSubHelper.removeAdminAccountForRates(trader1.address);
+
+        // setting again overwrites in place rather than accumulating
+        await portfolioSubHelper.setTakerFeeCap(AVAX, trader1.address, 50);
+        expect(await portfolioSubHelper.takerFeeCapBps(AVAX, trader1.address)).to.be.equal(50);
+        rates = await portfolioSubHelper.getRates(trader1.address, trader2.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.collectorRate).to.be.equal(50);
+
+        // 0 removes it
+        await expect(portfolioSubHelper.setTakerFeeCap(AVAX, trader1.address, 0))
+            .to.emit(portfolioSubHelper, "RateChanged")
+            .withArgs("TAKER_FEE_COLLECTOR", "REMOVE", trader1.address, AVAX, 0, 0);
+        expect(await portfolioSubHelper.takerFeeCapBps(AVAX, trader1.address)).to.be.equal(0);
+        rates = await portfolioSubHelper.getRates(trader1.address, trader2.address, AVAX, defaultMaker, defaultTaker);
+        expect(rates.takerFeeCollector).to.be.equal(ethers.constants.AddressZero);
+        expect(rates.collectorRate).to.be.equal(0);
+    })
 })

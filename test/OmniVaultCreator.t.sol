@@ -27,6 +27,10 @@ contract OmniVaultCreatorTest is Test {
     uint256 internal constant BASE_AMOUNT = 500;
     uint256 internal constant QUOTE_AMOUNT = 1000;
     uint32 internal constant CHAIN_ID = 31337;
+    bytes32 private constant EIP712_TYPE_HASH =
+        keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)");
+
+    bytes32 internal domainSeparator;
 
     function setUp() public {
         // 1. Setup Proposer
@@ -61,7 +65,22 @@ contract OmniVaultCreatorTest is Test {
         creator.setFeeToken(address(feeToken));
         creator.setFeeAmount(uint64(INITIAL_FEE_AMOUNT));
         vm.stopPrank();
+
+        (
+            bytes1 _fields,
+            string memory name,
+            string memory version,
+            uint256 chainId,
+            address verifyingContract,
+            bytes32 _salt,
+            uint256[] memory _extensions
+        ) = creator.eip712Domain();
+        domainSeparator = keccak256(
+            abi.encode(EIP712_TYPE_HASH, keccak256(bytes(name)), keccak256(bytes(version)), chainId, verifyingContract)
+        );
     }
+
+    function signMessage() internal {}
 
     // Helper to verify expected calls on the Real Mock Tokens
     function mockTokenTransfer(address token, address from, address to, uint256 amount) internal {
@@ -93,13 +112,24 @@ contract OmniVaultCreatorTest is Test {
 
     // --- TEST ADMIN FUNCTIONS ---
 
-    function test_SetFeeToken_Success(address _newFeeToken) public {
-        vm.assume(_newFeeToken != address(0) && _newFeeToken != address(feeToken));
+    function test_SetFeeToken_Success() public {
+        MockToken newFeeToken = new MockToken("USDT", "USDT", 6);
+        address newFeeTokenAddr = address(newFeeToken);
         vm.prank(ADMIN);
         vm.expectEmit(true, true, false, true);
-        emit IOmniVaultCreator.FeeTokenUpdated(_newFeeToken, address(feeToken));
-        creator.setFeeToken(_newFeeToken);
-        assertEq(creator.feeToken(), _newFeeToken);
+        emit IOmniVaultCreator.FeeTokenUpdated(newFeeTokenAddr, address(feeToken));
+        creator.setFeeToken(newFeeTokenAddr);
+        assertEq(creator.feeToken(), newFeeTokenAddr);
+    }
+
+    function test_SetFeeToken_SuccessIf_DifferentDecimals() public {
+        MockToken newFeeToken = new MockToken("USDT", "USDT", 18);
+        address newFeeTokenAddr = address(newFeeToken);
+        vm.prank(ADMIN);
+        vm.expectEmit(true, true, false, true);
+        emit IOmniVaultCreator.FeeTokenUpdated(newFeeTokenAddr, address(feeToken));
+        creator.setFeeToken(newFeeTokenAddr);
+        assertEq(creator.feeToken(), newFeeTokenAddr);
     }
 
     function test_SetFeeToken_RevertIf_ZeroAddress() public {
@@ -167,6 +197,15 @@ contract OmniVaultCreatorTest is Test {
         creator.setFeeAmount(0);
     }
 
+    function test_SetFeeToken_RevertIf_IncorrectDecimals() public {
+        MockToken newFeeToken = new MockToken("USDT", "USDT", 5);
+        address newFeeTokenAddr = address(newFeeToken);
+
+        vm.prank(ADMIN);
+        vm.expectRevert("VC-FDNS-01");
+        creator.setFeeToken(newFeeTokenAddr);
+    }
+
     function test_SetReclaimDelay_Success(uint256 _newDelay) public {
         vm.assume(_newDelay < 28 days);
         vm.prank(ADMIN);
@@ -198,7 +237,11 @@ contract OmniVaultCreatorTest is Test {
     // --- TEST RISK ACKNOWLEDGEMENT ---
 
     function test_AcknowledgeRiskDisclosure_Success() public {
-        bytes32 messageHash = MessageHashUtils.toEthSignedMessageHash(bytes(creator.RISK_DISCLOSURE()));
+        bytes32 structHash = keccak256(
+            abi.encode(creator.RISK_DISCLOSURE_TYPEHASH(), keccak256(bytes(creator.RISK_DISCLOSURE())), proposer)
+        );
+
+        bytes32 messageHash = MessageHashUtils.toTypedDataHash(domainSeparator, structHash);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(proposerKey, messageHash);
         bytes memory signature = abi.encodePacked(r, s, v);
 
@@ -245,7 +288,11 @@ contract OmniVaultCreatorTest is Test {
     }
 
     function _helper_AcknowledgeRisk() private {
-        bytes32 messageHash = MessageHashUtils.toEthSignedMessageHash(bytes(creator.RISK_DISCLOSURE()));
+        bytes32 structHash = keccak256(
+            abi.encode(creator.RISK_DISCLOSURE_TYPEHASH(), keccak256(bytes(creator.RISK_DISCLOSURE())), proposer)
+        );
+
+        bytes32 messageHash = MessageHashUtils.toTypedDataHash(domainSeparator, structHash);
         (uint8 v, bytes32 r, bytes32 s) = vm.sign(proposerKey, messageHash);
         bytes memory signature = abi.encodePacked(r, s, v);
         vm.prank(proposer);
@@ -281,6 +328,47 @@ contract OmniVaultCreatorTest is Test {
         assertEq(uint256(request.status), uint256(IOmniVaultCreator.VaultRequestStatus.PENDING));
 
         return requestId;
+    }
+
+    function test_OpenPairVault_Success_IfDifferentDecimals(
+        uint256 _baseAmount,
+        uint256 _quoteAmount
+    ) public returns (bytes32, address) {
+        vm.assume(_baseAmount >= 0 && _baseAmount < 1_000 * 1e18);
+        vm.assume(_quoteAmount >= 0 && _quoteAmount < 1_000 * 1e6);
+
+        MockToken newFeeToken = new MockToken("USDT", "USDT", 18);
+        newFeeToken.mint(proposer, 1_000_000 * 1e18);
+
+        vm.prank(proposer);
+        newFeeToken.approve(address(creator), type(uint256).max);
+
+        vm.prank(ADMIN);
+        creator.setFeeToken(address(newFeeToken));
+
+        _helper_AcknowledgeRisk();
+
+        mockTokenTransfer(address(newFeeToken), proposer, address(creator), INITIAL_FEE_AMOUNT * 10 ** (12));
+        mockTokenTransfer(address(baseToken), proposer, address(creator), _baseAmount);
+        mockTokenTransfer(address(quoteToken), proposer, address(creator), _quoteAmount);
+
+        address[] memory baseTokens = new address[](1);
+        baseTokens[0] = address(baseToken);
+        address[] memory quoteTokens = new address[](1);
+        quoteTokens[0] = address(quoteToken);
+        uint32[] memory chainIds = new uint32[](1);
+        chainIds[0] = uint32(CHAIN_ID);
+
+        vm.startPrank(proposer);
+        vm.chainId(CHAIN_ID);
+        bytes32 requestId = creator.openPairVault(baseTokens, quoteTokens, chainIds, _baseAmount, _quoteAmount);
+        vm.stopPrank();
+
+        IOmniVaultCreator.VaultRequest memory request = creator.getCreationRequest(requestId);
+        assertEq(request.proposer, proposer);
+        assertEq(uint256(request.status), uint256(IOmniVaultCreator.VaultRequestStatus.PENDING));
+
+        return (requestId, address(newFeeToken));
     }
 
     function test_OpenPairVault_RevertIf_RiskNotAcknowledged() public {
@@ -395,6 +483,63 @@ contract OmniVaultCreatorTest is Test {
         assertEq(address(request.proposer), address(0));
     }
 
+    function test_ReclaimRequest_Success_AfterDelay_DifferentDecimals(
+        uint256 _baseAmount,
+        uint256 _quoteAmount
+    ) public {
+        (bytes32 requestId, address newFeeToken) = test_OpenPairVault_Success_IfDifferentDecimals(
+            _baseAmount,
+            _quoteAmount
+        );
+
+        vm.warp(block.timestamp + creator.reclaimDelay() + 1);
+
+        mockTokenTransfer(address(newFeeToken), address(creator), proposer, INITIAL_FEE_AMOUNT * 10 ** 12);
+        mockTokenTransfer(address(baseToken), address(creator), proposer, _baseAmount);
+        mockTokenTransfer(address(quoteToken), address(creator), proposer, _quoteAmount);
+
+        vm.prank(proposer);
+        emit IOmniVaultCreator.VaultCreationUpdate(requestId, IOmniVaultCreator.VaultRequestStatus.RECLAIMED);
+
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(baseToken);
+        tokens[1] = address(quoteToken);
+        uint256[] memory amounts = new uint256[](2);
+        amounts[0] = _baseAmount;
+        amounts[1] = _quoteAmount;
+
+        creator.reclaimRequest(requestId, tokens, amounts);
+        assertEq(creator.collectedFees(), 0);
+    }
+
+    function test_ReclaimRequest_Success_AfterRejection_DifferentDecimals(
+        uint256 _baseAmount,
+        uint256 _quoteAmount
+    ) public {
+        (bytes32 requestId, address newFeeToken) = test_OpenPairVault_Success_IfDifferentDecimals(
+            _baseAmount,
+            _quoteAmount
+        );
+
+        mockTokenTransfer(address(newFeeToken), address(creator), proposer, INITIAL_FEE_AMOUNT * 10 ** 12);
+
+        vm.prank(ADMIN);
+        creator.rejectVaultRequest(requestId);
+
+        vm.prank(proposer);
+        address[] memory tokens = new address[](2);
+        tokens[0] = address(baseToken);
+        tokens[1] = address(quoteToken);
+        uint256[] memory amounts = new uint256[](2);
+        amounts[0] = _baseAmount;
+        amounts[1] = _quoteAmount;
+
+        creator.reclaimRequest(requestId, tokens, amounts);
+
+        IOmniVaultCreator.VaultRequest memory request = creator.getCreationRequest(requestId);
+        assertEq(address(request.proposer), address(0));
+    }
+
     function test_ReclaimRequest_RevertIf_TooEarly(uint256 _baseAmount, uint256 _quoteAmount) public {
         bytes32 requestId = test_OpenPairVault_Success(_baseAmount, _quoteAmount);
 
@@ -421,7 +566,8 @@ contract OmniVaultCreatorTest is Test {
         tokens[1] = address(quoteToken);
         uint256[] memory amounts = new uint256[](2);
 
-        vm.prank(ADMIN);
+        // not the proposer and not an admin (an admin may reclaim)
+        vm.prank(address(0xCAFE));
         vm.expectRevert("VC-SNEP-01");
         creator.reclaimRequest(requestId, tokens, amounts);
     }

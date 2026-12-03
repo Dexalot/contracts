@@ -130,12 +130,24 @@ export default class utils {
       return results;
     }
 
+    // Monotonic across the whole run so two ids minted in the same millisecond can never match.
+    // TradePairs rejects a repeated clientOrderId with T-CLOI-01, and the block number and the
+    // millisecond timestamp below are both routinely identical for back to back calls
+    private static clientOrderIdSeq = 0;
+
+    /**
+     * Unique client order id. `counter` is kept for the callers that pass one but is no longer needed
+     * for uniqueness, the sequence handles that.
+     */
     static async getClientOrderId(provider: any, account: string, counter=1) {
         const blocknumber =
             (await provider.getBlockNumber()) || 0
         const timestamp = new Date().toISOString()
         if (account) {
-            const id = ethers.utils.toUtf8Bytes(`${account}${blocknumber}${timestamp}${counter}`);
+            utils.clientOrderIdSeq += 1;
+            const id = ethers.utils.toUtf8Bytes(
+              `${account}${blocknumber}${timestamp}${counter}${utils.clientOrderIdSeq}`
+            );
             return ethers.utils.keccak256(id);
         }
         return ''

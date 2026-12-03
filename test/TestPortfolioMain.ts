@@ -194,6 +194,8 @@ describe("Portfolio Main", () => {
         const tokens = await portfolioMain.getTokenList();
         expect(tokens.find((token: string)=> token === USDT)).to.equal(USDT);
 
+
+        await expect(portfolioMain.connect(trader1).removeToken(USDT, srcChainListOrgId)).to.be.revertedWith("AccessControl: account");
         await expect(portfolioMain.removeToken(USDT, srcChainListOrgId)).to.be.revertedWith("Pausable: not paused");
         await portfolioMain.pause();
         await expect(portfolioMain.connect(trader1).removeToken(USDT, srcChainListOrgId)).to.be.revertedWith("AccessControl: account");
@@ -441,15 +443,15 @@ describe("Portfolio Main", () => {
 
         // fail from non-privileged account
         // trader1
-        await expect(portfolioMain.connect(trader1).addToken(USDT, usdt.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith("AccessControl:");
-        await expect(portfolioSub.connect(trader1).addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT)).to.be.revertedWith("AccessControl:");
+        await expect(portfolioMain.connect(trader1).addToken(USDT, usdt.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5', token_decimals))).to.be.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(trader1).addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5', token_decimals), USDT)).to.be.revertedWith("AccessControl:");
         // auctionAdmin when removed
         await portfolioMain.grantRole(await portfolioMain.DEFAULT_ADMIN_ROLE(), trader2.address);        // adding trader2 so I can remove auctionAdmin
         await portfolioSub.grantRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), trader2.address);  // adding trader2 so I can remove auctionAdmin
         await portfolioMain.revokeRole(await portfolioMain.DEFAULT_ADMIN_ROLE(), auctionAdmin.address);
         await portfolioSub.revokeRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), auctionAdmin.address);
-        await expect(portfolioMain.connect(auctionAdmin).addToken(USDT, usdt.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith("AccessControl:");
-        await expect(portfolioSub.connect(auctionAdmin).addToken(USDT, usdt.address, auctionMode, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT)).to.be.revertedWith("AccessControl:");
+        await expect(portfolioMain.connect(auctionAdmin).addToken(USDT, usdt.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5', token_decimals))).to.be.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(auctionAdmin).addToken(USDT, usdt.address, auctionMode, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5', token_decimals), USDT)).to.be.revertedWith("AccessControl:");
         // wrong srcChainId
         // const wrongSrcChainId = 8;
         // await expect(portfolioMain.addToken(USDT, usdt.address, wrongSrcChainId, await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),false))
@@ -458,13 +460,13 @@ describe("Portfolio Main", () => {
         // auctionAdmin when added
         // await portfolioMain.grantRole(portfolioMain.AUCTION_ADMIN_ROLE(), auctionAdmin.address);
         // await portfolioSub.grantRole(portfolioSub.AUCTION_ADMIN_ROLE(), auctionAdmin.address);
-        await portfolioMain.addToken(USDT, usdt.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals)); //Auction mode off
-        await portfolioSub.addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT); //Auction mode off
+        await portfolioMain.addToken(USDT, usdt.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5', token_decimals)); //Auction mode off
+        await portfolioSub.addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5', token_decimals), USDT); //Auction mode off
 
         await usdt.mint(owner.address, Utils.toWei('10000'));
         await expect(usdt.transfer(tokenVesting.address, Utils.toWei('1000')))
-                .to.emit(usdt, "Transfer")
-                .withArgs(owner.address, tokenVesting.address, Utils.toWei('1000'));
+            .to.emit(usdt, "Transfer")
+            .withArgs(owner.address, tokenVesting.address, Utils.toWei('1000'));
 
         // fail from non admin accounts
         await expect(portfolioMain.connect(trader1).addTrustedContract(tokenVesting.address, "Dexalot")).to.revertedWith("AccessControl:");
@@ -476,11 +478,24 @@ describe("Portfolio Main", () => {
         await ethers.provider.send("evm_increaseTime", [5000]);
         await ethers.provider.send("evm_mine", []);
 
-        await usdt.connect(trader2).approve(tokenVesting.address,  Utils.toWei('150'));
-        await usdt.connect(trader2).approve(portfolioMain.address,  Utils.toWei('150'));
+        await usdt.connect(trader2).approve(tokenVesting.address, Utils.toWei('150'));
+        await usdt.connect(trader2).approve(portfolioMain.address, Utils.toWei('150'));
         await tokenVesting.connect(trader2).releaseToPortfolio(usdt.address);
         expect((await portfolioSub.getBalance(trader2.address, USDT))[0]).to.equal(Utils.toWei('150'));
         expect(await usdt.balanceOf(trader2.address)).to.equal(0);
+
+
+
+
+        // Add owner to the trusted contracts and deposit funds on behalf of trader1
+        // await portfolioMain.connect(owner).addTrustedContract(owner.address, "Dexalot");
+        // expect(await portfolioMain.isTrustedContract(owner.address)).to.be.true;
+
+
+        // portfolioMain.connect(owner).depositToken(trader1.address, USDT, Utils.parseUnits('1', tokenDecimals), 0);
+
+        // expect((await portfolioSub.getBalance(trader1.address, USDT)).total.toString()).to.equal(Utils.parseUnits("1", token_decimals));
+
     });
 
     it("Should remove a trusted contract from Portfolio from the admin account", async function () {

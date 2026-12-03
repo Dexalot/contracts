@@ -46,7 +46,6 @@ describe("IncentiveDistributor", () => {
   let firstRun = true;
 
   const TOKEN_ALLOC = Utils.parseUnits("100000", 18);
-  const GAS_COST = Utils.parseUnits("1", 18);
   const ANY_TS = () => true;
 
   async function deployRewards() {
@@ -92,9 +91,10 @@ describe("IncentiveDistributor", () => {
       alot,
       18,
       Utils.fromUtf8("ALOT"),
-      Utils.formatUnits(TOKEN_ALLOC.add(GAS_COST), 18)
+      Utils.formatUnits(TOKEN_ALLOC, 18)
     );
-    await portfolioSub.transferToken(incentiveDistributor.address, Utils.fromUtf8("ALOT"), TOKEN_ALLOC.add(GAS_COST));
+    // No GAS_COST padding: autoGas no longer tops up contract recipients, so the full amount lands
+    await portfolioSub.transferToken(incentiveDistributor.address, Utils.fromUtf8("ALOT"), TOKEN_ALLOC);
   }
 
   async function addRewardTokens() {

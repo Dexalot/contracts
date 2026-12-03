@@ -373,7 +373,7 @@ describe("Mainnet RFQ Multichain", () => {
   it("Should trade two tokens Native -> ERC20 w/ user gas fee", async () => {
     const {xChainSwap, signature, nonceAndMeta} = await generateXChainOrder("GUN", "USDC");
 
-    const value = await portfolioBridgeGun.connect(trader1).getBridgeFee(0, xChainSwap.destChainId, ethers.constants.HashZero, 0, trader1.address, Utils.emptyOptions());
+    const value = await f.getCCTradeBridgeFee(portfolioContracts.lzAppGun, xChainSwap.destChainId);
 
     await expect(
         mainnetRFQGun.connect(trader1).xChainSwap(
@@ -426,7 +426,7 @@ describe("Mainnet RFQ Multichain", () => {
       value: ethers.utils.parseEther("100.0"),
     });
 
-    const value = await portfolioBridgeGun.connect(trader1).getBridgeFee(0, xChainSwap.destChainId, ethers.constants.HashZero, 0, trader1.address, Utils.emptyOptions());
+    const value = await f.getCCTradeBridgeFee(portfolioContracts.lzAppGun, xChainSwap.destChainId);
 
     await expect(
       mainnetRFQGun.connect(trader1).xChainSwap(
@@ -546,7 +546,7 @@ describe("Mainnet RFQ Multichain", () => {
   it("Should trade and transfer two tokens Native -> ERC20 w/ user gas fee", async () => {
     const {xChainSwap, signature, nonceAndMeta} = await generateXChainOrder("GUN", "USDC", true);
 
-    const value = await portfolioBridgeGun.connect(trader1).getBridgeFee(0, xChainSwap.destChainId, ethers.constants.HashZero, 0, trader1.address, Utils.emptyOptions());
+    const value = await f.getCCTradeBridgeFee(portfolioContracts.lzAppGun, xChainSwap.destChainId);
 
     await expect(
         mainnetRFQGun.connect(trader1).xChainSwap(
@@ -2363,6 +2363,11 @@ describe("Mainnet RFQ", () => {
     await mainnetRFQ.connect(owner).addVolatilityAdmin(volatiltyAdmin.address);
     // set to 1%
     await mainnetRFQ.connect(volatiltyAdmin).setSlippagePoints([0], [10000]);
+    // the free window at the start of a quote is a curve the api configures, not a fixed rule in the
+    // contract. Point the first 15 active seconds at the 0.01 bps sentinel, which _slipQuote reads as
+    // no slippage, so a quote executed early is filled at the price it was signed at.
+    const graceKeys = Array.from({length: 15}, (_, i) => ((i + 1) << 3) | 0);
+    await mainnetRFQ.connect(volatiltyAdmin).setSlippagePoints(graceKeys, graceKeys.map(() => 1));
 
     const order = await getOrder(mockUSDC.address, mockALOT.address);
     // 30s quote ttl
@@ -2371,6 +2376,7 @@ describe("Mainnet RFQ", () => {
 
     const signature = await toSignature(order, signer);
 
+    // 11 seconds into the quote, inside the configured free window
     await ethers.provider.send("evm_mine", [order.expiry - 20]);
 
     await expect(
@@ -3028,8 +3034,10 @@ describe("Dexalot Router", () => {
 
   it("Should not deploy with 0 address", async function () {
     const DexalotRouter = await ethers.getContractFactory("DexalotRouter");
-    const f = await DexalotRouter.deploy();
-    await expect(f.initialize(ethers.constants.AddressZero)).to.be.revertedWith("DR-SAZ-01");
+    // the implementation calls _disableInitializers in its constructor, so initialize has to be
+    // reached through the proxy for the zero address check to be the thing that reverts
+    await expect(upgrades.deployProxy(DexalotRouter, [ethers.constants.AddressZero], {kind: "uups"}))
+      .to.be.revertedWith("DR-SAZ-01");
   });
 
 
@@ -3040,9 +3048,11 @@ describe("Dexalot Router", () => {
   it("Should be able to set everything correctly", async () => {
     const dummyAddress = aggregator.address;
     // fail for non-owner
-    await expect(mainnetRFQ.connect(signer).setTrustedForwarder(dummyAddress)).to.be.revertedWith(`AccessControlUnauthorizedAccount("${signer.address.toLowerCase()}, "0x0000000000000000000000000000000000000000000000000000000000000000")`);
-    await expect(dexalotRouter.connect(signer).setAllowedRFQ(dummyAddress, true)).to.be.revertedWith(`AccessControlUnauthorizedAccount("${signer.address.toLowerCase()}, "0x0000000000000000000000000000000000000000000000000000000000000000")`);
-    await expect(dexalotRouter.connect(signer).retrieveToken(ethers.constants.AddressZero, 0)).to.be.revertedWith(`AccessControlUnauthorizedAccount("${signer.address.toLowerCase()}, "0x0000000000000000000000000000000000000000000000000000000000000000")`);
+    // MainnetRFQ is on OZ v4 and reverts with a string, DexalotRouter is on OZ v5 and reverts with a custom error
+    await expect(mainnetRFQ.connect(signer).setTrustedForwarder(dummyAddress)).to.be.revertedWith(`AccessControl: account ${signer.address.toLowerCase()} is missing role ${ethers.constants.HashZero}`);
+    const routerUnauthorized = `AccessControlUnauthorizedAccount("${signer.address}", "${ethers.constants.HashZero}")`;
+    await expect(dexalotRouter.connect(signer).setAllowedRFQ(dummyAddress, true)).to.be.revertedWith(routerUnauthorized);
+    await expect(dexalotRouter.connect(signer).retrieveToken(ethers.constants.AddressZero, 0)).to.be.revertedWith(routerUnauthorized);
 
     // should not set to 0x0
     await expect(dexalotRouter.connect(owner).setAllowedRFQ(ethers.constants.AddressZero, true)).to.be.revertedWith("DR-SAZ-01");
@@ -4364,6 +4374,11 @@ describe("Dexalot Router", () => {
     await mainnetRFQ.connect(owner).addVolatilityAdmin(volatiltyAdmin.address);
     // set to 1%
     await mainnetRFQ.connect(volatiltyAdmin).setSlippagePoints([0], [10000]);
+    // the free window at the start of a quote is a curve the api configures, not a fixed rule in the
+    // contract. Point the first 15 active seconds at the 0.01 bps sentinel, which _slipQuote reads as
+    // no slippage, so a quote executed early is filled at the price it was signed at.
+    const graceKeys = Array.from({length: 15}, (_, i) => ((i + 1) << 3) | 0);
+    await mainnetRFQ.connect(volatiltyAdmin).setSlippagePoints(graceKeys, graceKeys.map(() => 1));
 
     const order = await getOrder(mockUSDC.address, mockALOT.address);
     // 30s quote ttl
@@ -4372,6 +4387,7 @@ describe("Dexalot Router", () => {
 
     const signature = await toSignature(order, signer);
 
+    // 11 seconds into the quote, inside the configured free window
     await ethers.provider.send("evm_mine", [order.expiry - 20]);
 
     await expect(

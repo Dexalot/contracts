@@ -61,7 +61,6 @@ const initial_portfolio_deposits: any = {AVAX: 1000, USDT: 3000, ALOT: 3000};
 const options: any = { };
 
 // address (a multisig in production) that collects the fees
-const feeSafe = '0x48a04b706548F7034DC50bafbF9990C6B4Bff177'
 
 let wallets: Array<SignerWithAddress>;
 let accounts: Array<string>;
@@ -111,10 +110,9 @@ describe("Dexalot", () => {
         tradePairs = await f.deployTradePairs(orderBooks, portfolio, exchange);
 
 
-        // initialize address collecting fees
-        console.log("=== Set Address Collecting the Fees ===");
-        await portfolio.setFeeAddress(feeSafe);
-        console.log("Called setFeeAddress on Portfolio ");
+        // fees are collected by the FeeCollector, already wired by deployCompletePortfolio. Do not point
+        // feeAddress at an EOA here, it would bypass the collector and skip the fee path entirely.
+        console.log("=== Fees Collected By ===", await portfolio.feeAddress());
 
         console.log();
         console.log("=== Creating and Minting Mock Tokens ===");
@@ -503,8 +501,8 @@ describe("Dexalot", () => {
                     const fp_times_qf = (fillPrice.times(quantityFilled)).dp(decimalsMap[mOrder["baseSymbol"]], BigNumber.ROUND_FLOOR);
 
                     // calculate fees
-                    feeBase = quantityFilled.times(makerRate).dp(3, BigNumber.ROUND_FLOOR);
-                    feeQuote = fp_times_qf.times(takerRate).dp(3, BigNumber.ROUND_FLOOR);
+                    feeBase = quantityFilled.times(makerRate) //.dp(3, BigNumber.ROUND_FLOOR);
+                    feeQuote = fp_times_qf.times(takerRate)//.dp(3, BigNumber.ROUND_FLOOR);
 
                     // total
                     // decrease maker quote
@@ -539,8 +537,8 @@ describe("Dexalot", () => {
                     const fp_times_qf = (fillPrice.times(quantityFilled)).dp(decimalsMap[mOrder["baseSymbol"]], BigNumber.ROUND_FLOOR);
 
                     // calculate fees
-                    feeBase = quantityFilled.times(takerRate).dp(3, BigNumber.ROUND_FLOOR);
-                    feeQuote = fp_times_qf.times(makerRate).dp(3, BigNumber.ROUND_FLOOR);
+                    feeBase = quantityFilled.times(takerRate)//.dp(3, BigNumber.ROUND_FLOOR);
+                    feeQuote = fp_times_qf.times(makerRate)//.dp(3, BigNumber.ROUND_FLOOR);
 
                     // total
                     // increase maker quote

@@ -22,13 +22,7 @@ interface IPortfolioSub {
     function checkAvailable(address _trader, bytes32 _symbol, uint256 _amount) external returns (bytes32 code);
 
     function addExecution(
-        bytes32 _tradePairId,
-        ITradePairs.TradePair calldata _tradePair,
-        ITradePairs.Side _makerSide,
-        address _makerAddr,
-        address _takerAddr,
-        uint256 _baseAmount,
-        uint256 _quoteAmount
+        ITradePairs.Execution calldata execution
     ) external returns (uint256 makerfee, uint256 takerfee);
 
     function transferToken(address _to, bytes32 _symbol, uint256 _quantity) external;
@@ -50,6 +44,11 @@ interface IPortfolioSub {
         address _owner,
         bytes32 _symbol
     ) external view returns (uint256 total, uint256 available, AssetType assetType);
+
+    function getBalances(
+        address _owner,
+        uint256 _pageNo
+    ) external view returns (bytes32[] memory symbols, uint256[] memory total, uint256[] memory available);
 
     function withdrawNative(address payable _to, uint256 _quantity) external;
 
@@ -73,7 +72,7 @@ interface IPortfolioSub {
 
     function setAuctionMode(bytes32 _symbol, ITradePairs.AuctionMode _mode) external;
 
-    function autoFill(address _trader, bytes32 _symbol) external;
+    function autoGas(address _trader, bytes32 _symbol) external;
 
     function addToken(
         bytes32 _srcChainSymbol,

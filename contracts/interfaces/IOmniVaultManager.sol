@@ -62,6 +62,16 @@ interface IOmniVaultManager {
         // space for something uint8
     }
 
+    // Deposit skew fee settings for a vault. The band is the share of the vault's base + quote value held in the
+    // base token, a deposit pays feeBps on the value it pushes further outside [minBaseBps, maxBaseBps]
+    struct SkewFeeConfig {
+        uint16 baseTokenId;
+        uint16 quoteTokenId;
+        uint16 feeBps; // 0 = no fee
+        uint16 minBaseBps;
+        uint16 maxBaseBps;
+    }
+
     struct RequestLimit {
         uint248 lastBatchId;
         uint8 pendingCount;
@@ -108,4 +118,35 @@ interface IOmniVaultManager {
     );
 
     event BatchUpdate(uint256 indexed batchId, BatchStatus status);
+
+    // Emitted when a settled deposit is charged a skew fee. The fee stays in the vault, the depositor is minted fewer
+    // shares. tokenId is the token pushed outside the band, feeUsd the fee taken off the deposit's value. The vault is
+    // in requestId, the fee in tokenId units is feeUsd at the batch price
+    event DepositFee(bytes32 indexed requestId, uint16 tokenId, uint256 feeUsd);
+
+    // code is the error code as text, e.g. "VM-BSNF-01"
+    error OmniVaultError(bytes32 code);
+
+    function requestWithdrawal(uint256 _vaultId, uint208 _shares) external returns (bytes32 requestId);
+
+    function requestDeposit(
+        uint256 _vaultId,
+        uint16[] calldata _tokens,
+        uint256[] calldata _amounts
+    ) external returns (bytes32 requestId);
+
+    function vaultDetails(
+        uint256 _vaultId
+    )
+        external
+        view
+        returns (
+            string memory name,
+            address proposer,
+            address omniTrader,
+            VaultStatus status,
+            address executor,
+            address shareToken,
+            address dexalotRFQ
+        );
 }
