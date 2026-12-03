@@ -21,7 +21,13 @@ Install hardhat packages
 yarn install
 ```
 
-Install foundry packages, if foundry not installed please view installation steps [here](https://book.getfoundry.sh/getting-started/installation)
+* Install foundry packages, if foundry not installed please view installation steps [here](https://book.getfoundry.sh/getting-started/installation)
+Use foundryup v0.3.0. The Stable version 1.0 as of April 25 breaks current mappings
+
+```sh
+curl -L https://foundry.paradigm.xyz | bash
+foundryup -i v0.3.0
+```
 
 ```sh
 forge install
@@ -36,6 +42,12 @@ This script creates a Hardhat Development blockchain that you can interact with.
 ```sh
 yarn hh-start-clean
 ```
+
+
+```sh
+bash patch-oz-version.sh
+```
+
 
 ### Run the individual tests on the Hardhat environment on Terminal 2
 
