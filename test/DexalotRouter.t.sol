@@ -49,6 +49,7 @@ contract DexalotRouterTest is Test {
     bytes4 private constant PARTIAL_SWAP_SELECTOR = 0x944bda00;
     // simpleSwap(tuple,bytes) -> keccak256("simpleSwap((uint256,uint128,address,address,address,address,uint256,uint256),bytes)")
     bytes4 private constant SIMPLE_SWAP_SELECTOR = 0x6c75d6f5;
+    bytes4 private constant INTENT_SWAP_SELECTOR = 0x8c0dc6ac;
 
     bytes private constant NOT_ADMIN_ROLE =
         "AccessControlUnauthorizedAccount(0x000000000000000000000000000000000000bEEF, 0x0000000000000000000000000000000000000000000000000000000000000000)";
@@ -160,7 +161,9 @@ contract DexalotRouterTest is Test {
     }
 
     function test_fallback_RevertIf_InvalidFunctionSelector(bytes4 selector) public {
-        vm.assume(selector != PARTIAL_SWAP_SELECTOR && selector != SIMPLE_SWAP_SELECTOR);
+        vm.assume(
+            selector != PARTIAL_SWAP_SELECTOR && selector != SIMPLE_SWAP_SELECTOR && selector != INTENT_SWAP_SELECTOR
+        );
         vm.expectRevert("DR-FSNW-01");
         (bool success, ) = address(router).call(abi.encode(bytes28(0), selector));
         require(success);
@@ -196,6 +199,25 @@ contract DexalotRouterTest is Test {
         assertEq(mockALOT.balanceOf(trader1), traderAlotBefore + makerAmount, "Trader ALOT balance incorrect");
         assertEq(mockUSDC.balanceOf(address(rfq)), rfqUsdcBefore + takerAmount, "RFQ USDC balance incorrect");
         assertEq(mockALOT.balanceOf(address(rfq)), rfqAlotBefore - makerAmount, "RFQ ALOT balance incorrect");
+    }
+
+    /// @dev Only the router is believed about the sender: anyone else appending an address to the calldata is ignored
+    function test_simpleSwap_RevertIf_SenderAppendedByNonForwarder() public {
+        (IDexalotRFQ.Order memory order, bytes memory signature) = _getSignedOrder(
+            address(mockALOT),
+            address(mockUSDC),
+            10e18,
+            10e6,
+            trader1,
+            trader1
+        );
+        address attacker = address(0xBAD);
+        bytes memory data = abi.encodePacked(abi.encodeWithSelector(SIMPLE_SWAP_SELECTOR, order, signature), trader1);
+
+        vm.prank(attacker);
+        (bool success, bytes memory returnData) = address(rfq).call(data);
+        assertFalse(success);
+        assertEq(returnData, abi.encodeWithSignature("Error(string)", "RF-IMS-01"));
     }
 
     function test_simpleSwap_ERC20ToNative(uint256 makerAmount, uint256 takerAmount) public {
@@ -364,6 +386,139 @@ contract DexalotRouterTest is Test {
         assertEq(mockUSDC.balanceOf(trader1), traderUsdcBefore + adjustedMakerAmount, "Trader USDC balance incorrect");
         assertEq(address(rfq).balance, rfqNativeBefore + partialAmount, "RFQ native balance incorrect");
         assertEq(mockUSDC.balanceOf(address(rfq)), rfqUsdcBefore - adjustedMakerAmount, "RFQ USDC balance incorrect");
+    }
+
+    function test_intentSwap_ERC20ToERC20(uint256 makerAmount, uint256 takerAmount, uint256 cappedAmount) public {
+        vm.assume(makerAmount > 0 && makerAmount <= 1000e18);
+        vm.assume(takerAmount > 0 && takerAmount <= 1000e6);
+        cappedAmount = bound(cappedAmount, 0, makerAmount);
+        (IDexalotRFQ.Order memory order, bytes memory signature) = _getSignedOrder(
+            address(mockALOT),
+            address(mockUSDC),
+            makerAmount,
+            takerAmount,
+            trader1,
+            trader1
+        );
+
+        uint256 traderUsdcBefore = mockUSDC.balanceOf(trader1);
+        uint256 rfqUsdcBefore = mockUSDC.balanceOf(address(rfq));
+        uint256 traderAlotBefore = mockALOT.balanceOf(trader1);
+        uint256 rfqAlotBefore = mockALOT.balanceOf(address(rfq));
+
+        // Execute swap via router fallback
+        vm.startPrank(trader1);
+        mockUSDC.approve(address(router), takerAmount);
+        (bool success, ) = address(router).call{value: 0}(
+            abi.encodeWithSelector(INTENT_SWAP_SELECTOR, order, signature, cappedAmount, takerAmount)
+        );
+        require(success);
+        vm.stopPrank();
+
+        // the full quoted takerAmount is paid, only the capped makerAmount leaves the RFQ
+        assertEq(mockUSDC.balanceOf(trader1), traderUsdcBefore - takerAmount, "Trader USDC balance incorrect");
+        assertEq(mockALOT.balanceOf(trader1), traderAlotBefore + cappedAmount, "Trader ALOT balance incorrect");
+        assertEq(mockUSDC.balanceOf(address(rfq)), rfqUsdcBefore + takerAmount, "RFQ USDC balance incorrect");
+        assertEq(mockALOT.balanceOf(address(rfq)), rfqAlotBefore - cappedAmount, "RFQ ALOT balance incorrect");
+    }
+
+    function test_intentSwap_ERC20ToNative(uint256 makerAmount, uint256 takerAmount, uint256 cappedAmount) public {
+        vm.assume(makerAmount > 0 && makerAmount <= 1 ether);
+        vm.assume(takerAmount > 0 && takerAmount <= 1000e6);
+        cappedAmount = bound(cappedAmount, 0, makerAmount);
+        (IDexalotRFQ.Order memory order, bytes memory signature) = _getSignedOrder(
+            address(0),
+            address(mockUSDC),
+            makerAmount,
+            takerAmount,
+            trader1,
+            trader1
+        );
+
+        uint256 traderNativeBefore = trader1.balance;
+        uint256 rfqNativeBefore = address(rfq).balance;
+        uint256 rfqUsdcBefore = mockUSDC.balanceOf(address(rfq));
+
+        // Execute swap via router fallback
+        vm.startPrank(trader1);
+        mockUSDC.approve(address(router), takerAmount);
+        (bool success, ) = address(router).call{value: 0}(
+            abi.encodeWithSelector(INTENT_SWAP_SELECTOR, order, signature, cappedAmount, takerAmount)
+        );
+        require(success);
+        vm.stopPrank();
+
+        assertEq(trader1.balance, traderNativeBefore + cappedAmount, "Trader native balance incorrect");
+        assertEq(address(rfq).balance, rfqNativeBefore - cappedAmount, "RFQ native balance incorrect");
+        assertEq(mockUSDC.balanceOf(address(rfq)), rfqUsdcBefore + takerAmount, "RFQ USDC balance incorrect");
+    }
+
+    function test_intentSwap_RevertIf_AboveQuotedMakerAmount() public {
+        (IDexalotRFQ.Order memory order, bytes memory signature) = _getSignedOrder(
+            address(mockALOT),
+            address(mockUSDC),
+            100e18,
+            10e6,
+            trader1,
+            trader1
+        );
+
+        vm.startPrank(trader1);
+        mockUSDC.approve(address(router), 10e6);
+        vm.expectRevert("RF-IMKA-01");
+        (bool success, ) = address(router).call{value: 0}(
+            abi.encodeWithSelector(INTENT_SWAP_SELECTOR, order, signature, 100e18 + 1, 10e6)
+        );
+        success;
+        vm.stopPrank();
+    }
+
+    function test_intentSwap_PullsExactlyTheTakerAmountPassed() public {
+        // quoted 100 ALOT for 10 USDC, the taker passes 12 USDC for the full 100: the router must pull 12, not the
+        // quoted 10, since the RFQ records the 12 without pulling forwarded tokens itself
+        (IDexalotRFQ.Order memory order, bytes memory signature) = _getSignedOrder(
+            address(mockALOT),
+            address(mockUSDC),
+            100e18,
+            10e6,
+            trader1,
+            trader1
+        );
+        uint256 traderUsdcBefore = mockUSDC.balanceOf(trader1);
+        uint256 rfqUsdcBefore = mockUSDC.balanceOf(address(rfq));
+        uint256 traderAlotBefore = mockALOT.balanceOf(trader1);
+
+        vm.startPrank(trader1);
+        mockUSDC.approve(address(router), 12e6);
+        (bool success, ) = address(router).call(
+            abi.encodeWithSelector(INTENT_SWAP_SELECTOR, order, signature, 100e18, 12e6)
+        );
+        require(success);
+        vm.stopPrank();
+
+        assertEq(mockUSDC.balanceOf(trader1), traderUsdcBefore - 12e6, "Trader paid the amount passed");
+        assertEq(mockUSDC.balanceOf(address(rfq)), rfqUsdcBefore + 12e6, "RFQ received the amount passed");
+        assertEq(mockALOT.balanceOf(trader1), traderAlotBefore + 100e18, "Trader took the quoted maker amount");
+    }
+
+    function test_intentSwap_RevertIf_BelowQuotedPrice() public {
+        (IDexalotRFQ.Order memory order, bytes memory signature) = _getSignedOrder(
+            address(mockALOT),
+            address(mockUSDC),
+            100e18,
+            10e6,
+            trader1,
+            trader1
+        );
+        vm.startPrank(trader1);
+        mockUSDC.approve(address(router), 10e6);
+        // 50 ALOT needs at least 5 USDC at the quoted price
+        vm.expectRevert("RF-ITKA-01");
+        (bool success, ) = address(router).call(
+            abi.encodeWithSelector(INTENT_SWAP_SELECTOR, order, signature, 50e18, 5e6 - 1)
+        );
+        success;
+        vm.stopPrank();
     }
 
     function test_multiPartialSwap_ERC20ToERC20ToERC20() public {

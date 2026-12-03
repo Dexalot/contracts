@@ -26,23 +26,35 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
     mapping(address => mapping(bytes32 => Rates)) public rateOverrides;
     mapping(bytes32 => bytes32) private convertableTokens; // obsolete
     // version
-    bytes32 public constant VERSION = bytes32("2.6.0");
+    bytes32 public constant VERSION = bytes32("2.7.2");
     uint256 public minTakerRate;
     // Holds volume based rebates for everyone
     mapping(address => Rebates) public rebates;
-    // Taker fee collector mapping for each tradepair, address(0) means default behavior (fee goes to feeTreasury)
+    // Obsolete, superseded by takerFeeCapBps. Kept to preserve the storage layout, never read
     mapping(bytes32 => address) public takerFeeCollectors;
+    // Cap on the rate a maker earns out of the taker fee. tradePairId => makerAddress => cap, in the
+    // same scale as the maker/taker rates, so 10 is 1 bp and 100000 is 100%. The collector earns
+    // min(cap, takerRate) and feeAddress keeps the rest. 0 means the whole taker fee goes to feeAddress
+    mapping(bytes32 => mapping(address => uint32)) public takerFeeCapBps;
+
+    uint32 private constant TENK = 100000;
 
     // storage gap for upgradeability
-    uint256[47] __gap; //unnecessary
+    uint256[46] __gap; //unnecessary
 
+    /**
+     * @notice  Emitted for every rate, rebate and taker fee cap change
+     * @dev     maker/taker are uint32 rather than uint8 so this can also carry a rate cap up to TENK.
+     * For "TAKER_FEE_COLLECTOR", addressAdded is the collector, customData the tradePairId and taker
+     * the cap.
+     */
     event RateChanged(
         string indexed name,
         string actionName,
         address addressAdded,
         bytes32 customData,
-        uint8 maker,
-        uint8 taker
+        uint32 maker,
+        uint32 taker
     );
 
     /**
@@ -52,18 +64,19 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
         __AccessControl_init();
         // admin account that can call inherited grantRole and revokeRole functions from OpenZeppelin AccessControl
         _setupRole(DEFAULT_ADMIN_ROLE, msg.sender);
-        minTakerRate = 5;
+        minTakerRate = 5;  // 5/ 100000= 0.00005   *100 = 0.005%
     }
 
     /**
-     * @notice  Sets the minimum Taker rate that is possible after the volume rebates
-     * @dev     Only callable by admin.
-     * @param   _rate  Minimum Taker rate after volume rebates
+     * @notice  Sets the minimum Taker rate allowed after the volume rebates
+     * @dev     Only callable by admin. Set to 5 if you want 0.5 bps as the min taker rate
+     * @param   _rate  Minimum Taker rate in 1 in 100000 (1/10th of a bp) allowed after volume
+     * rebates are applied
      */
     function setMinTakerRate(uint256 _rate) external onlyRole(DEFAULT_ADMIN_ROLE) {
         require(_rate > 0, "P-MTNZ-01");
         minTakerRate = _rate;
-        emit RateChanged("MIN_TAKER_RATE", "UPDATE", address(0), bytes32(0), 0, uint8(_rate));
+        emit RateChanged("MIN_TAKER_RATE", "UPDATE", address(0), bytes32(0), 0, uint32(_rate));
     }
 
     /**
@@ -189,23 +202,28 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
     }
 
     /**
-     * @notice  Sets the taker fee collector for a tradepair
-     * @dev     Only callable by admin. If address(0) is passed, it removes the taker fee collector
-     * for the tradepair
+     * @notice  Caps the rate a maker earns out of the taker fee on a given tradepair
+     * @dev     Only callable by admin. Applies only when `_collector` is the maker, and the remainder
+     * of the taker fee goes to PortfolioSub.feeAddress. More than one collector can be registered per
+     * tradepair since each execution has exactly one maker.
      * @param   _tradePairId  TradePair Id
-     * @param   _takerFeeCollector  Address of the taker fee collector
+     * @param   _collector  Maker address earning the capped rate
+     * @param   _bps  Cap in the rate scale, 10 is 1 bp and 100000 is 100%. 0 removes the collector.
      */
-    function setTakerFeeCollector(
+    function setTakerFeeCap(
         bytes32 _tradePairId,
-        address _takerFeeCollector
+        address _collector,
+        uint32 _bps
     ) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        if (_takerFeeCollector == address(0)) {
-            delete takerFeeCollectors[_tradePairId];
-            emit RateChanged("TAKER_FEE_COLLECTOR", "REMOVE", address(0), _tradePairId, 0, 0);
+        require(_collector != address(0), "P-ZADDR-01");
+        require(_bps <= TENK, "P-BPSH-01");
+        if (_bps == 0) {
+            delete takerFeeCapBps[_tradePairId][_collector];
+            emit RateChanged("TAKER_FEE_COLLECTOR", "REMOVE", _collector, _tradePairId, 0, 0);
             return;
         }
-        takerFeeCollectors[_tradePairId] = _takerFeeCollector;
-        emit RateChanged("TAKER_FEE_COLLECTOR", "SET", _takerFeeCollector, _tradePairId, 0, 0);
+        takerFeeCapBps[_tradePairId][_collector] = _bps;
+        emit RateChanged("TAKER_FEE_COLLECTOR", "SET", _collector, _tradePairId, 0, _bps);
     }
 
     /**
@@ -215,14 +233,16 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
      * Default rates are multiplied by 10 for an additional precision when dealing with default rates
      * of 1 or 2 bps. Without this, we can't have any rates in between 1 and 2 bps. But with it, we can
      * have 10(1 bps)-11(1.1 bps)... 19-20(2 bps)
-     * Portfolio.TENK denominator has been multipled by 10 and was changed to 100000 to level the increase.
+     * UtilsLibrary.getFee divides by 100K instead of 10K to account for this increase
      * @param   _makerAddr  Maker address of the trade
      * @param   _takerAddr  Taker address of the trade
      * @param   _tradePairId  TradePair Id
-     * @param   _makerRate  tradepair's default maker rate uint8 and < 100
-     * @param   _takerRate  tradepair's default taker rate uint8 and < 100
-     * @return   maker tradepair's default maker rate or discounted rate if any
+     * @param   _makerRate  tradepair's default maker rate stored as uint8 and < 100, cast to uint256 before
+     * @param   _takerRate  tradepair's default taker rate stored as uint8 and < 100, cast to uint256 before
+     * @return   maker tradepair's default maker rate or discounted rate if any. 10 is 1bps , 25 is 2.5 bps
      * @return   taker tradepair's default taker rate or discounted rate if any
+     * @return   takerFeeCollector maker address that keeps a share of the taker fee, or address(0)
+     * @return   collectorRate rate takerFeeCollector earns out of the taker fee, capped at taker. 0 is default
      */
     function getRates(
         address _makerAddr,
@@ -230,7 +250,7 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
         bytes32 _tradePairId,
         uint256 _makerRate,
         uint256 _takerRate
-    ) external view override returns (uint256 maker, uint256 taker, address takerFeeCollector) {
+    ) external view override returns (uint256 maker, uint256 taker, address takerFeeCollector, uint32 collectorRate) {
         if (adminAccountsForRates[_makerAddr] || _makerRate == 0) {
             maker = 0;
         } else {
@@ -258,7 +278,9 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
                 if (rebate.taker > 0) {
                     taker = (_takerRate * (100 - rebate.taker)) / 10;
                     if (taker < minTakerRate) {
-                        taker = minTakerRate; // taker rate can't be less than 0.005%
+                        // taker rate can't be less than 0.005%.
+                        // No need to multiply by 10, as it is to scale already
+                        taker = minTakerRate;
                     }
                 } else {
                     taker = _takerRate * 10;
@@ -266,26 +288,30 @@ contract PortfolioSubHelper is Initializable, AccessControlEnumerableUpgradeable
             }
         }
 
-        takerFeeCollector = _updateTakerFeeCollector(_tradePairId, _makerAddr);
+        (takerFeeCollector, collectorRate) = _updateTakerFeeCollector(_tradePairId, _makerAddr, _takerAddr, taker);
     }
 
     /**
-     * @notice  Updates the taker fee collector based on the tradepair and maker address
-     * @dev     Returns the taker fee collector only when maker is the designated collector
-     * for this tradepair; otherwise returns address(0) for default treasury behavior.
+     * @notice  Returns the rate this maker earns out of the taker fee, if any
+     * @dev     Capped at _takerRate so the collector's cut can never exceed the fee it comes out of.
+     * A zero cap returns (address(0), 0) and the entire taker fee goes to feeAddress.
      * @param   _tradePairId  TradePair Id
      * @param   _makerAddr  Maker address of the trade
+     * @param   _takerAddr  Taker address of the trade
+     * @param   _takerRate  Resolved taker rate, after overrides and rebates
      * @return   takerFeeCollector address of the taker fee collector or address(0) for default behavior
+     * @return   collectorRate rate the collector earns, min(cap, _takerRate). 0 is default behavior
      */
     function _updateTakerFeeCollector(
         bytes32 _tradePairId,
-        address _makerAddr
-    ) internal view returns (address takerFeeCollector) {
-        address collector = takerFeeCollectors[_tradePairId];
-        if (collector != _makerAddr) {
-            takerFeeCollector = address(0);
-        } else {
-            takerFeeCollector = collector;
+        address _makerAddr,
+        address _takerAddr,
+        uint256 _takerRate
+    ) internal view returns (address takerFeeCollector, uint32 collectorRate) {
+        uint32 cap = takerFeeCapBps[_tradePairId][_makerAddr];
+        if (cap > 0 && _takerRate > 0 && _makerAddr != _takerAddr) {
+            takerFeeCollector = _makerAddr;
+            collectorRate = cap < _takerRate ? cap : uint32(_takerRate);
         }
     }
 }

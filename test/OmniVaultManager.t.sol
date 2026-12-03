@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.30;
 
-import {Test, console} from "forge-std/Test.sol";
+import {Test, Vm, console} from "forge-std/Test.sol";
 import {IERC20} from "@openzeppelin-v5/token/ERC20/IERC20.sol";
 import {IAccessControl} from "@openzeppelin-v5/access/IAccessControl.sol";
 
@@ -14,6 +14,10 @@ import {MockOmniVaultShare} from "test/mock/MockOmniVaultShare.sol";
 import {MockVaultExecutorSub} from "test/mock/MockVaultExecutorSub.sol";
 
 contract OmniVaultManagerTest is Test {
+    // mirrors of OmniVaultManager's internal constants
+    uint256 internal constant RECLAIM_DELAY = 24 hours;
+    uint256 internal constant MAX_PENDING_REQUESTS = 500;
+
     OmniVaultManager public manager;
     MockPortfolioSub public portfolio;
     MockOmniVaultShare public shareToken;
@@ -114,12 +118,12 @@ contract OmniVaultManagerTest is Test {
     function test_Initialize_SetsCorrectRoles() public {
         assertTrue(manager.hasRole(manager.DEFAULT_ADMIN_ROLE(), ADMIN));
         assertTrue(manager.hasRole(manager.SETTLER_ROLE(), SETTLER));
-        assertEq(manager.VERSION(), bytes32("1.2.3"));
+        assertEq(manager.VERSION(), bytes32("1.3.0"));
     }
 
     function test_Initialize_RevertIf_ZeroAdmin() public {
         OmniVaultManager newMgr = new OmniVaultManager();
-        vm.expectRevert("VM-SAZ-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-SAZ-01")));
         newMgr.initialize(address(0), SETTLER);
     }
 
@@ -133,7 +137,7 @@ contract OmniVaultManagerTest is Test {
 
     function test_SetPortfolio_RevertIf_ZeroAddress() public {
         address newPortfolio = address(0);
-        vm.expectRevert("VM-SAZ-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-SAZ-01")));
         vm.prank(ADMIN);
         manager.setPortfolio(newPortfolio);
     }
@@ -214,7 +218,7 @@ contract OmniVaultManagerTest is Test {
     }
 
     function test_DeprecateVault_RevertIf_NotExistingVault() public {
-        vm.expectRevert("VM-VSNN-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-VSNN-01")));
         vm.prank(ADMIN);
         manager.deprecateVault(1);
     }
@@ -240,7 +244,7 @@ contract OmniVaultManagerTest is Test {
         vm.prank(proposer);
         manager.requestDeposit(0, tokenIds, amounts);
 
-        vm.expectRevert("VM-PRNZ-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PRNZ-01")));
         vm.prank(ADMIN);
         manager.deprecateVault(0);
     }
@@ -269,7 +273,7 @@ contract OmniVaultManagerTest is Test {
             maxPerDeposit: 1_000_000
         });
 
-        vm.expectRevert("VM-TSNM-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-TSNM-01")));
         vm.prank(ADMIN);
         manager.addTokenDetails(info);
     }
@@ -283,7 +287,7 @@ contract OmniVaultManagerTest is Test {
             maxPerDeposit: 1_000_000
         });
 
-        vm.expectRevert("VM-TSIP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-TSIP-01")));
         vm.prank(ADMIN);
         manager.addTokenDetails(info);
     }
@@ -332,7 +336,7 @@ contract OmniVaultManagerTest is Test {
             maxPerDeposit: 2_000_000
         });
 
-        vm.expectRevert("VM-TSIM-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-TSIM-01")));
         vm.prank(ADMIN);
         manager.updateTokenDetails(0, info);
     }
@@ -346,7 +350,7 @@ contract OmniVaultManagerTest is Test {
             maxPerDeposit: 2_000_000
         });
 
-        vm.expectRevert("VM-TSIM-02");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-TSIM-02")));
         vm.prank(ADMIN);
         manager.updateTokenDetails(3, info);
     }
@@ -360,7 +364,7 @@ contract OmniVaultManagerTest is Test {
             maxPerDeposit: 2_000_000
         });
 
-        vm.expectRevert("VM-TSIM-02");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-TSIM-02")));
         vm.prank(ADMIN);
         manager.updateTokenDetails(1, info);
     }
@@ -394,7 +398,7 @@ contract OmniVaultManagerTest is Test {
     }
 
     function test_PauseVault_RevertIf_NotExistingVault() public {
-        vm.expectRevert("VM-VINA-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-VINA-01")));
         vm.prank(ADMIN);
         manager.pauseVault(999);
     }
@@ -423,7 +427,7 @@ contract OmniVaultManagerTest is Test {
     }
 
     function test_UnpauseVault_RevertIf_NotPaused() public {
-        vm.expectRevert("VM-VINP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-VINP-01")));
         vm.prank(ADMIN);
         manager.unpauseVault(0);
     }
@@ -491,6 +495,25 @@ contract OmniVaultManagerTest is Test {
         assertEq(details.tokens[0], 1);
     }
 
+    function test_UpdateVaultDetails_KeepsProposerStatusShareToken() public {
+        IOmniVaultManager.VaultDetails memory details = manager.getVaultDetails(0);
+        details.name = "Updated Vault";
+        details.proposer = address(0xBAD1);
+        details.status = IOmniVaultManager.VaultStatus.DEPRECATED;
+        details.shareToken = address(0xBAD2);
+
+        vm.startPrank(ADMIN);
+        manager.pauseVault(0);
+        manager.updateVaultDetails(0, details);
+        vm.stopPrank();
+
+        details = manager.getVaultDetails(0);
+        assertEq(details.name, "Updated Vault");
+        assertEq(details.proposer, proposer);
+        assertEq(uint8(details.status), uint8(IOmniVaultManager.VaultStatus.PAUSED));
+        assertEq(details.shareToken, address(shareToken));
+    }
+
     function test_UpdateVaultDetails_RevertIf_NotAdmin() public {
         uint32[] memory chainIds = new uint32[](1);
         chainIds[0] = 2;
@@ -551,7 +574,7 @@ contract OmniVaultManagerTest is Test {
         vm.startPrank(ADMIN);
         manager.pauseVault(0);
 
-        vm.expectRevert("VM-PRNZ-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PRNZ-01")));
         manager.updateVaultDetails(0, newDetails);
         vm.stopPrank();
     }
@@ -574,7 +597,7 @@ contract OmniVaultManagerTest is Test {
             tokens: tokens
         });
 
-        vm.expectRevert("VM-VSNP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-VSNP-01")));
         vm.prank(ADMIN);
         manager.updateVaultDetails(0, newDetails);
     }
@@ -603,7 +626,7 @@ contract OmniVaultManagerTest is Test {
         vm.startPrank(ADMIN);
         manager.pauseVault(0);
 
-        vm.expectRevert("VM-PBFS-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PBFS-01")));
         manager.updateVaultDetails(0, newDetails);
         vm.stopPrank();
     }
@@ -628,7 +651,7 @@ contract OmniVaultManagerTest is Test {
             tokens: tokenIds
         });
 
-        vm.expectRevert("VM-RNVI-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-RNVI-01")));
         vm.prank(ADMIN);
         manager.registerVault(wrongVaultId, details, tokenIds, amounts, 10000e18);
     }
@@ -680,7 +703,7 @@ contract OmniVaultManagerTest is Test {
             tokens: tokenIds
         });
 
-        vm.expectRevert("VM-SLTM-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-SLTM-01")));
         vm.prank(ADMIN);
         manager.registerVault(1, details, tokenIds, amounts, 500e18);
     }
@@ -710,7 +733,7 @@ contract OmniVaultManagerTest is Test {
         amounts[0] = 100;
 
         vm.prank(proposer);
-        vm.expectRevert("VM-VSAC-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-VSAC-01")));
         manager.requestDeposit(0, tokens, amounts);
     }
 
@@ -723,7 +746,7 @@ contract OmniVaultManagerTest is Test {
         amounts[1] = 200;
 
         vm.prank(proposer);
-        vm.expectRevert("VM-DTID-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-DTID-01")));
         manager.requestDeposit(0, tokens, amounts);
     }
 
@@ -732,14 +755,47 @@ contract OmniVaultManagerTest is Test {
     //     tokens[0] = 0;
     //     uint256[] memory amounts = new uint256[](1);
     //     amounts[0] = 100;
-    //     for (uint256 i = 0; i < manager.MAX_PENDING_REQUESTS(); i++) {
+    //     for (uint256 i = 0; i < MAX_PENDING_REQUESTS; i++) {
     //         manager.requestDeposit(0, tokens, amounts);
     //     }
 
     //     vm.prank(proposer);
-    //     vm.expectRevert("VM-PRCL-01");
+    //     vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PRCL-01")));
     //     manager.requestDeposit(0, tokens, amounts);
     // }
+
+    /// @dev Writes pendingRequestCount directly, filling 500 slots for real takes 100 users across 10 vaults
+    function _setPendingRequestCount(uint256 _count) internal {
+        vm.record();
+        manager.pendingRequestCount();
+        (bytes32[] memory reads, ) = vm.accesses(address(manager));
+        vm.store(address(manager), reads[reads.length - 1], bytes32(_count));
+        assertEq(manager.pendingRequestCount(), _count);
+    }
+
+    function test_Request_RevertIf_TooManyPending() public {
+        _setPendingRequestCount(MAX_PENDING_REQUESTS);
+        uint16[] memory tokens = new uint16[](1);
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = 100;
+
+        vm.startPrank(proposer);
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PRCL-01")));
+        manager.requestDeposit(0, tokens, amounts);
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PRCL-01")));
+        manager.requestWithdrawal(0, 10);
+        vm.stopPrank();
+    }
+
+    function test_Request_CountsPendingRequestsUpToTheLimit() public {
+        test_RequestDeposit_Success();
+        test_RequestWithdrawal_Success();
+        assertEq(manager.pendingRequestCount(), 2);
+
+        _setPendingRequestCount(MAX_PENDING_REQUESTS - 1);
+        test_RequestDeposit_Success();
+        assertEq(manager.pendingRequestCount(), MAX_PENDING_REQUESTS);
+    }
 
     function test_RequestDeposit_RevertIf_TokenNotInVault() public {
         uint16[] memory tokens = new uint16[](1);
@@ -748,7 +804,7 @@ contract OmniVaultManagerTest is Test {
         amounts[0] = 100;
 
         vm.prank(proposer);
-        vm.expectRevert("VM-TIIV-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-TIIV-01")));
         manager.requestDeposit(0, tokens, amounts);
     }
 
@@ -759,7 +815,7 @@ contract OmniVaultManagerTest is Test {
         amounts[0] = 0; // too low
 
         vm.prank(proposer);
-        vm.expectRevert("VM-ODLR-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-ODLR-01")));
         manager.requestDeposit(0, tokens, amounts);
     }
 
@@ -770,7 +826,7 @@ contract OmniVaultManagerTest is Test {
         amounts[0] = 2_000_000; // too large
 
         vm.prank(proposer);
-        vm.expectRevert("VM-ODLR-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-ODLR-01")));
         manager.requestDeposit(0, tokens, amounts);
     }
 
@@ -782,7 +838,7 @@ contract OmniVaultManagerTest is Test {
         amounts[0] = 100;
 
         vm.prank(proposer);
-        vm.expectRevert("VM-IVAL-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVAL-01")));
         manager.requestDeposit(0, tokens, amounts);
     }
 
@@ -807,13 +863,13 @@ contract OmniVaultManagerTest is Test {
 
     function test_RequestWithdrawal_RevertIf_ZeroShares() public {
         vm.prank(proposer);
-        vm.expectRevert("VM-ZEVS-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-ZEVS-01")));
         manager.requestWithdrawal(0, 0);
     }
 
     function test_RequestWithdrawal_RevertIf_StatusNone() public {
         vm.prank(proposer);
-        vm.expectRevert("VM-VSNN-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-VSNN-01")));
         manager.requestWithdrawal(1, 10);
     }
 
@@ -821,14 +877,30 @@ contract OmniVaultManagerTest is Test {
     //     vm.startPrank(proposer);
     //     shareToken.mint(0, proposer, type(uint208).max);
     //     shareToken.approve(address(manager), type(uint208).max);
-    //     for (uint256 i = 0; i < manager.MAX_PENDING_REQUESTS(); i++) {
+    //     for (uint256 i = 0; i < MAX_PENDING_REQUESTS; i++) {
     //         manager.requestWithdrawal(0, 10);
     //     }
 
-    //     vm.expectRevert("VM-PRCL-01");
+    //     vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PRCL-01")));
     //     manager.requestWithdrawal(0, 10);
     //     vm.stopPrank();
     // }
+
+    function test_BulkSettleState_RefundsWithdrawalIfVaultMissingFromState() public {
+        (bytes32 reqId, uint208 shares) = test_RequestWithdrawal_Success();
+        uint256 balBefore = shareToken.balanceOf(proposer);
+        uint256[] memory prices = new uint256[](manager.tokenIndex());
+        IOmniVaultManager.VaultState[] memory vaults = new IOmniVaultManager.VaultState[](0);
+        IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](1);
+        withdrawals[0] = IOmniVaultManager.WithdrawalFufillment(reqId, false);
+
+        vm.startPrank(SETTLER);
+        manager.finalizeBatch(prices, vaults);
+        manager.bulkSettleState(prices, vaults, new IOmniVaultManager.DepositFufillment[](0), withdrawals);
+        vm.stopPrank();
+
+        assertEq(shareToken.balanceOf(proposer), balBefore + shares);
+    }
 
     function test_BulkSettleState_Success() public {
         // Setup a deposit and withdrawal request
@@ -861,10 +933,60 @@ contract OmniVaultManagerTest is Test {
         vm.prank(SETTLER);
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
 
-        IOmniVaultManager.TransferRequest memory depRequest = manager.getTransferRequest(depReq);
-        assertEq(depRequest.timestamp, 0);
-        IOmniVaultManager.TransferRequest memory wRequest = manager.getTransferRequest(wReq);
-        assertEq(wRequest.timestamp, 0);
+        (, uint32 depRequestTimestamp, ) = manager.transferRequests(depReq);
+        assertEq(depRequestTimestamp, 0);
+        (, uint32 wRequestTimestamp, ) = manager.transferRequests(wReq);
+        assertEq(wRequestTimestamp, 0);
+    }
+
+    /// @dev A settled deposit reports the minted shares, empty tokenIds + a single amount, the same
+    /// convention requestWithdrawal uses. The db side only stores vault_shares from that shape.
+    function test_BulkSettleState_DepositSuccessEmitsShares() public {
+        uint16[] memory tokens = new uint16[](1);
+        tokens[0] = 0;
+        uint256[] memory amounts = new uint256[](1);
+        amounts[0] = 100;
+
+        vm.prank(proposer);
+        bytes32 depReq = manager.requestDeposit(0, tokens, amounts);
+
+        IOmniVaultManager.DepositFufillment[] memory deposits = new IOmniVaultManager.DepositFufillment[](1);
+        deposits[0] = IOmniVaultManager.DepositFufillment({
+            depositRequestId: depReq,
+            tokenIds: tokens,
+            amounts: amounts,
+            process: true
+        });
+        IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
+        (uint256[] memory prices, IOmniVaultManager.VaultState[] memory vaults) = _finalizeBatch();
+
+        uint256 sharesBefore = shareToken.balanceOf(proposer);
+        vm.recordLogs();
+        vm.prank(SETTLER);
+        manager.bulkSettleState(prices, vaults, deposits, withdrawals);
+        uint256 minted = shareToken.balanceOf(proposer) - sharesBefore;
+        assertGt(minted, 0, "no shares minted");
+
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        bytes32 sig = keccak256("TransferRequestUpdate(bytes32,uint256,address,uint8,uint16[],uint256[])");
+        bool found;
+        for (uint256 i = 0; i < logs.length; i++) {
+            if (logs[i].topics.length != 4 || logs[i].topics[0] != sig || logs[i].topics[1] != depReq) {
+                continue;
+            }
+            (uint8 status, uint16[] memory ids, uint256[] memory amts) = abi.decode(
+                logs[i].data,
+                (uint8, uint16[], uint256[])
+            );
+            if (status != uint8(IOmniVaultManager.RequestStatus.DEPOSIT_SUCCESS)) {
+                continue;
+            }
+            found = true;
+            assertEq(ids.length, 0, "settled deposit should carry no tokenIds");
+            assertEq(amts.length, 1, "settled deposit should carry a single amount");
+            assertEq(amts[0], minted, "emitted shares should equal minted shares");
+        }
+        assertTrue(found, "DEPOSIT_SUCCESS event not found");
     }
 
     function test_BulkSettleState_Success_DepositRefund() public {
@@ -894,8 +1016,8 @@ contract OmniVaultManagerTest is Test {
         vm.prank(SETTLER);
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
 
-        IOmniVaultManager.TransferRequest memory depRequest = manager.getTransferRequest(depReq);
-        assertEq(depRequest.timestamp, 0);
+        (, uint32 depRequestTimestamp, ) = manager.transferRequests(depReq);
+        assertEq(depRequestTimestamp, 0);
     }
 
     function test_BulkSettleState_Success_Withdrawal() public {
@@ -914,8 +1036,8 @@ contract OmniVaultManagerTest is Test {
         vm.prank(SETTLER);
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
 
-        IOmniVaultManager.TransferRequest memory wRequest = manager.getTransferRequest(wReq);
-        assertEq(wRequest.timestamp, 0);
+        (, uint32 wRequestTimestamp, ) = manager.transferRequests(wReq);
+        assertEq(wRequestTimestamp, 0);
     }
 
     function test_BulkSettleState_Success_WithdrawalRefund() public {
@@ -934,8 +1056,8 @@ contract OmniVaultManagerTest is Test {
         vm.prank(SETTLER);
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
 
-        IOmniVaultManager.TransferRequest memory wRequest = manager.getTransferRequest(wReq);
-        assertEq(wRequest.timestamp, 0);
+        (, uint32 wRequestTimestamp, ) = manager.transferRequests(wReq);
+        assertEq(wRequestTimestamp, 0);
     }
 
     function test_BulkSettleState_RevertIf_BatchNotFinalized() public {
@@ -958,7 +1080,7 @@ contract OmniVaultManagerTest is Test {
         });
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-BSNF-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-BSNF-01")));
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -972,7 +1094,7 @@ contract OmniVaultManagerTest is Test {
         prices[0] = 2e17;
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-IVSH-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVSH-01")));
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -994,7 +1116,7 @@ contract OmniVaultManagerTest is Test {
         (uint256[] memory prices, IOmniVaultManager.VaultState[] memory vaults) = _finalizeBatch();
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-DHMR-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-DHMR-01")));
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -1011,17 +1133,19 @@ contract OmniVaultManagerTest is Test {
         (uint256[] memory prices, IOmniVaultManager.VaultState[] memory vaults) = _finalizeBatch();
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-WHMR-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-WHMR-01")));
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
     function test_BulkSettleState_RevertIf_InvalidDepositRequestId() public {
+        (uint256[] memory prices, IOmniVaultManager.VaultState[] memory vaults) = _finalizeBatch();
+
+        // a withdrawal requested after the finalize, so still pending, passed off as a deposit of the finalized batch
         vm.startPrank(proposer);
         shareToken.approve(address(manager), 10);
         bytes32 wReq = manager.requestWithdrawal(0, 10);
         vm.stopPrank();
 
-        // Prepare fulfillments
         IOmniVaultManager.DepositFufillment[] memory deposits = new IOmniVaultManager.DepositFufillment[](1);
         deposits[0] = IOmniVaultManager.DepositFufillment({
             depositRequestId: wReq, // invalid deposit request id
@@ -1029,11 +1153,10 @@ contract OmniVaultManagerTest is Test {
             amounts: new uint256[](0),
             process: true
         });
-
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
-        (uint256[] memory prices, IOmniVaultManager.VaultState[] memory vaults) = _finalizeBatch();
+
         vm.prank(SETTLER);
-        vm.expectRevert("VM-ADRP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-ADRP-01")));
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -1047,7 +1170,7 @@ contract OmniVaultManagerTest is Test {
 
         (uint256[] memory prices, IOmniVaultManager.VaultState[] memory vaults) = _finalizeBatch();
         vm.prank(SETTLER);
-        vm.expectRevert("VM-AWRP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-AWRP-01")));
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -1070,13 +1193,13 @@ contract OmniVaultManagerTest is Test {
 
         console.log(manager.currentBatchId());
 
-        vm.expectRevert("VM-PBNS-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PBNS-01")));
         vm.prank(SETTLER);
         manager.finalizeBatch(new uint256[](0), new IOmniVaultManager.VaultState[](0));
     }
 
     function test_FinalizeBatch_RevertIf_PricesLengthMismatch() public {
-        vm.expectRevert("VM-IVAL-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVAL-01")));
         vm.prank(SETTLER);
         manager.finalizeBatch(new uint256[](0), new IOmniVaultManager.VaultState[](1));
     }
@@ -1085,7 +1208,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.DepositFufillment[] memory deposits = new IOmniVaultManager.DepositFufillment[](0);
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
         vm.prank(SETTLER);
         manager.unwindBatch(deposits, withdrawals);
@@ -1102,7 +1225,7 @@ contract OmniVaultManagerTest is Test {
         });
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
         manager.unwindBatch(deposits, withdrawals);
     }
@@ -1113,7 +1236,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](1);
         withdrawals[0] = IOmniVaultManager.WithdrawalFufillment({withdrawalRequestId: reqId, process: false});
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
         manager.unwindBatch(deposits, withdrawals);
     }
@@ -1133,7 +1256,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](1);
         withdrawals[0] = IOmniVaultManager.WithdrawalFufillment({withdrawalRequestId: wReqId, process: false});
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
         manager.unwindBatch(deposits, withdrawals);
     }
@@ -1149,9 +1272,9 @@ contract OmniVaultManagerTest is Test {
         });
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
-        vm.expectRevert("VM-ADRP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-ADRP-01")));
         manager.unwindBatch(deposits, withdrawals);
     }
 
@@ -1160,9 +1283,9 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](1);
         withdrawals[0] = IOmniVaultManager.WithdrawalFufillment({withdrawalRequestId: bytes32(0), process: false});
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
-        vm.expectRevert("VM-AWRP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-AWRP-01")));
         manager.unwindBatch(deposits, withdrawals);
     }
 
@@ -1171,9 +1294,9 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.DepositFufillment[] memory deposits = new IOmniVaultManager.DepositFufillment[](0);
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
-        vm.expectRevert("VM-DHMR-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-DHMR-01")));
         manager.unwindBatch(deposits, withdrawals);
     }
 
@@ -1182,9 +1305,9 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.DepositFufillment[] memory deposits = new IOmniVaultManager.DepositFufillment[](0);
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
-        vm.expectRevert("VM-WHMR-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-WHMR-01")));
         manager.unwindBatch(deposits, withdrawals);
     }
 
@@ -1199,9 +1322,9 @@ contract OmniVaultManagerTest is Test {
         });
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.warp(block.timestamp + manager.RECLAIM_DELAY() + 1);
+        vm.warp(block.timestamp + RECLAIM_DELAY + 1);
 
-        vm.expectRevert("VM-IVAL-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVAL-01")));
         manager.unwindBatch(deposits, withdrawals);
     }
 
@@ -1209,7 +1332,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.DepositFufillment[] memory deposits = new IOmniVaultManager.DepositFufillment[](0);
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
-        vm.expectRevert("VM-RCNP-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-RCNP-01")));
         manager.unwindBatch(deposits, withdrawals);
     }
 
@@ -1220,7 +1343,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.VaultState[] memory vaults = new IOmniVaultManager.VaultState[](0);
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-IVAL-01");
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVAL-01")));
         manager.finalizeBatch(badPrices, vaults);
     }
 
@@ -1232,7 +1355,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.VaultState[] memory vaults = new IOmniVaultManager.VaultState[](0);
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-PBNS-01"); //Prev batch state = finalized, not settled
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-PBNS-01"))); //Prev batch state = finalized, not settled
         manager.finalizeBatch(prices, vaults);
     }
 
@@ -1271,7 +1394,7 @@ contract OmniVaultManagerTest is Test {
         tamperedPrices[1] = originalPrices[1];
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-IVSH-01"); // Invalid State Hash
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVSH-01"))); // Invalid State Hash
         manager.bulkSettleState(tamperedPrices, vaults, deposits, withdrawals);
     }
 
@@ -1287,7 +1410,7 @@ contract OmniVaultManagerTest is Test {
         originalVaults[0].balances[0] = tamperedBalance;
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-IVSH-01"); // Invalid State Hash
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-IVSH-01"))); // Invalid State Hash
         manager.bulkSettleState(prices, originalVaults, deposits, withdrawals);
     }
 
@@ -1319,7 +1442,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-DHMR-01"); // Deposit Hash Mismatch Revert
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-DHMR-01"))); // Deposit Hash Mismatch Revert
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -1355,7 +1478,7 @@ contract OmniVaultManagerTest is Test {
         IOmniVaultManager.WithdrawalFufillment[] memory withdrawals = new IOmniVaultManager.WithdrawalFufillment[](0);
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-DHMR-01"); // Strict FIFO ordering enforced by rolling hash
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-DHMR-01"))); // Strict FIFO ordering enforced by rolling hash
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -1374,7 +1497,7 @@ contract OmniVaultManagerTest is Test {
         withdrawals[0] = IOmniVaultManager.WithdrawalFufillment({withdrawalRequestId: wReq1, process: true});
 
         vm.prank(SETTLER);
-        vm.expectRevert("VM-WHMR-01"); // Withdrawal Hash Mismatch
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-WHMR-01"))); // Withdrawal Hash Mismatch
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
     }
 
@@ -1461,7 +1584,7 @@ contract OmniVaultManagerTest is Test {
         manager.bulkSettleState(prices, vaults, deposits, withdrawals); // First settle
 
         // Attempt to settle the same batch again
-        vm.expectRevert("VM-BSNF-01"); // Batch Status Not Finalized
+        vm.expectRevert(abi.encodeWithSelector(IOmniVaultManager.OmniVaultError.selector, bytes32("VM-BSNF-01"))); // Batch Status Not Finalized
         manager.bulkSettleState(prices, vaults, deposits, withdrawals);
         vm.stopPrank();
     }

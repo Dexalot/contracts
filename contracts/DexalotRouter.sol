@@ -13,7 +13,7 @@ import "./interfaces/IDexalotRFQ.sol";
 /**
  * @title DexalotRouter
  * @notice A router contract to facilitate aggregator swaps via RFQ order execution. It forwards calls to allowed MainnetRFQ contracts,
- * transferring tokens from the original sender. Only the partialSwap and simpleSwap functions are supported.
+ * transferring tokens from the original sender. Only the partialSwap, simpleSwap and intentSwap functions are supported.
  */
 // The code in this file is part of Dexalot project.
 // Please see the LICENSE.txt file for licensing info.
@@ -26,6 +26,8 @@ contract DexalotRouter is AccessControlEnumerableUpgradeable, UUPSUpgradeable, R
     bytes4 private constant PARTIAL_SWAP_SELECTOR = 0x944bda00;
     // simpleSwap(tuple,bytes) -> keccak256("simpleSwap((uint256,uint128,address,address,address,address,uint256,uint256),bytes)")
     bytes4 private constant SIMPLE_SWAP_SELECTOR = 0x6c75d6f5;
+    // intentSwap(tuple,bytes,uint256,uint256) -> keccak256("intentSwap((uint256,uint128,address,address,address,address,uint256,uint256),bytes,uint256,uint256)")
+    bytes4 private constant INTENT_SWAP_SELECTOR = 0x8c0dc6ac;
     // 4 bytes for function selector, 32X3 for takerAsset index
     uint256 private constant TAKER_ASSET_OFFSET = 4 + 32 * 3;
     // 4 bytes for function selector, 32X4 for maker index in RFQ order struct
@@ -34,9 +36,11 @@ contract DexalotRouter is AccessControlEnumerableUpgradeable, UUPSUpgradeable, R
     uint256 private constant TAKER_AMOUNT_OFFSET = 4 + 32 * 7;
     // 4 bytes for function selector, 32X8 for RFQ order struct, 32 bytes for signature pointer
     uint256 private constant TAKER_PARTIAL_AMOUNT_OFFSET = 4 + 32 * 8 + 32;
+    // 4 bytes for function selector, 32X8 for RFQ order struct, 32 bytes for signature pointer, 32 bytes for maker amount
+    uint256 private constant TAKER_INTENT_AMOUNT_OFFSET = 4 + 32 * 8 + 32 + 32;
 
     // version
-    bytes32 public constant VERSION = bytes32("1.1.1");
+    bytes32 public constant VERSION = bytes32("1.2.0");
     // addresses of allowed MainnetRFQ contracts
     EnumerableSet.AddressSet private allowedRFQs;
 
@@ -210,14 +214,16 @@ contract DexalotRouter is AccessControlEnumerableUpgradeable, UUPSUpgradeable, R
 
     /**
      * @notice Internal fallback function to forward calls to allowed MainnetRFQ contracts.
-     * Only the partialSwap and simpleSwap functions are supported.
+     * Only the partialSwap, simpleSwap and intentSwap functions are supported.
      * The original sender's address is appended to the calldata for the target contract to extract.
      * If the call involves token transfer, the tokens are transferred from the original sender to the target contract before forwarding the call.
      */
     fallback() external payable {
         bytes4 selector = msg.sig;
-        // If the selector is NOT partialSwap AND NOT simpleSwap, revert.
-        if (selector != PARTIAL_SWAP_SELECTOR && selector != SIMPLE_SWAP_SELECTOR) {
+        // If the selector is NOT partialSwap AND NOT simpleSwap AND NOT intentSwap, revert.
+        if (
+            selector != PARTIAL_SWAP_SELECTOR && selector != SIMPLE_SWAP_SELECTOR && selector != INTENT_SWAP_SELECTOR
+        ) {
             revert("DR-FSNW-01"); // function selector not whitelisted
         }
 
@@ -230,7 +236,10 @@ contract DexalotRouter is AccessControlEnumerableUpgradeable, UUPSUpgradeable, R
 
         address takerAsset;
         uint256 amount;
-        uint256 amountOffset = selector == PARTIAL_SWAP_SELECTOR ? TAKER_PARTIAL_AMOUNT_OFFSET : TAKER_AMOUNT_OFFSET;
+        // the amount pulled here must be the takerAmount the RFQ records, it doesn't pull forwarded ERC20s itself
+        uint256 amountOffset = selector == PARTIAL_SWAP_SELECTOR
+            ? TAKER_PARTIAL_AMOUNT_OFFSET
+            : (selector == INTENT_SWAP_SELECTOR ? TAKER_INTENT_AMOUNT_OFFSET : TAKER_AMOUNT_OFFSET);
         assembly {
             // Read the takerAsset address from the RFQ order struct in calldata
             takerAsset := calldataload(TAKER_ASSET_OFFSET)
@@ -242,11 +251,14 @@ contract DexalotRouter is AccessControlEnumerableUpgradeable, UUPSUpgradeable, R
             IERC20(takerAsset).safeTransferFrom(msg.sender, targetImplementation, amount);
         }
 
-        // Append the original sender's address to the calldata
-        bytes memory newCallData = abi.encodePacked(msg.data, msg.sender);
-
-        // Execute the call on the child MainnetRFQ contract
-        (bool success, ) = targetImplementation.call{value: msg.value}(newCallData);
+        // Call the child RFQ contract with the original sender's address appended to the calldata
+        bool success;
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            calldatacopy(ptr, 0, calldatasize())
+            mstore(add(ptr, calldatasize()), shl(96, caller()))
+            success := call(gas(), targetImplementation, callvalue(), ptr, add(calldatasize(), 20), 0, 0)
+        }
 
         // Forward the revert reason if the call failed
         if (!success) {

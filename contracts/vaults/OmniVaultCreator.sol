@@ -7,6 +7,8 @@ import "@openzeppelin-v5/utils/cryptography/ECDSA.sol";
 import "@openzeppelin-v5/utils/cryptography/MessageHashUtils.sol";
 import "@openzeppelin-v5/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin-v5/token/ERC20/IERC20.sol";
+import "@openzeppelin-v5/token/ERC20/extensions/IERC20Metadata.sol";
+import "@openzeppelin-upgradeable-v5/utils/cryptography/EIP712Upgradeable.sol";
 
 import "../interfaces/IOmniVaultCreator.sol";
 
@@ -17,12 +19,20 @@ import "../interfaces/IOmniVaultCreator.sol";
  *         lifecycle of vault creation requests. Deployment of contracts is handled
  *         off-chain by Dexalot admins upon acceptance of requests.
  */
-contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgradeable, ReentrancyGuardTransient {
+contract OmniVaultCreator is
+    IOmniVaultCreator,
+    Initializable,
+    AccessControlUpgradeable,
+    ReentrancyGuardTransient,
+    EIP712Upgradeable
+{
     using SafeERC20 for IERC20;
 
-    bytes32 public constant VERSION = bytes32("1.1.2");
+    bytes32 public constant VERSION = bytes32("1.1.7");
+    bytes32 public constant RISK_DISCLOSURE_TYPEHASH = keccak256("RiskDisclosure(string text,address proposer)");
     string public constant RISK_DISCLOSURE =
         "I acknowledge that I have read and understood the risks associated with creating and funding this vault.";
+    uint8 private constant FEE_AMOUNT_DECIMALS = 6;
 
     // Delay period after which a proposer can reclaim their funds if not created
     uint256 public reclaimDelay;
@@ -30,6 +40,9 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
     uint256 public feeAmount;
     // Token used to pay the vault creation fee
     address public feeToken;
+    // Number of decimals to scale the feeToken amount up by
+    // (e.g. 18 decimals for USDC on bsc, feeAmount set to FEE_AMOUNT_DECIMALS (6), feeScalingDecimals set to 12)
+    uint8 public feeScalingDecimals;
     // Total collected fees available for withdrawal by admin
     uint256 public collectedFees;
     // Pending collected fees from vault requests
@@ -48,9 +61,9 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
     function initialize(address _admin) public initializer {
         require(_admin != address(0), "VC-SAZ-01");
         __AccessControl_init();
-
         _grantRole(DEFAULT_ADMIN_ROLE, _admin);
         reclaimDelay = 7 days;
+        __EIP712_init("OmniVaultCreator", "1");
     }
 
     /**
@@ -99,7 +112,7 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
         VaultRequest memory request = vaultRequests[_requestId];
         address proposer = request.proposer;
 
-        require(proposer == msg.sender, "VC-SNEP-01");
+        require(proposer == msg.sender || hasRole(DEFAULT_ADMIN_ROLE, msg.sender), "VC-SNEP-01");
         require(
             (request.status == VaultRequestStatus.PENDING && block.timestamp >= request.timestamp + reclaimDelay) ||
                 request.status == VaultRequestStatus.REJECTED,
@@ -119,7 +132,7 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
 
         if (request.feeCollected > 0) {
             pendingFees -= request.feeCollected;
-            IERC20(feeToken).safeTransfer(proposer, request.feeCollected);
+            IERC20(feeToken).safeTransfer(proposer, _scaleFee(request.feeCollected));
         }
 
         delete vaultRequests[_requestId];
@@ -188,7 +201,7 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
         if (fee > 0) {
             pendingFees -= fee;
             request.feeCollected = 0;
-            IERC20(feeToken).safeTransfer(request.proposer, fee);
+            IERC20(feeToken).safeTransfer(request.proposer, _scaleFee(fee));
         }
 
         request.status = VaultRequestStatus.REJECTED;
@@ -205,6 +218,10 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
         require(_feeToken != address(0), "VC-SAZ-01");
         address oldFeeToken = feeToken;
         feeToken = _feeToken;
+
+        uint256 evmDecimals = IERC20Metadata(_feeToken).decimals();
+        require(evmDecimals >= FEE_AMOUNT_DECIMALS, "VC-FDNS-01");
+        feeScalingDecimals = uint8(evmDecimals) - FEE_AMOUNT_DECIMALS;
 
         emit FeeTokenUpdated(_feeToken, oldFeeToken);
     }
@@ -237,7 +254,7 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
     function withdrawCollectedFees() external onlyRole(DEFAULT_ADMIN_ROLE) {
         uint256 amount = collectedFees;
         collectedFees = 0;
-        IERC20(feeToken).safeTransfer(msg.sender, amount);
+        IERC20(feeToken).safeTransfer(msg.sender, _scaleFee(amount));
         emit CreationFeeCollected(msg.sender, feeToken, amount);
     }
 
@@ -263,7 +280,7 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
         if (feeAmt > 0) {
             feeTokenAddress = feeToken;
             pendingFees += feeAmt;
-            IERC20(feeTokenAddress).safeTransferFrom(msg.sender, address(this), feeAmt);
+            IERC20(feeTokenAddress).safeTransferFrom(msg.sender, address(this), _scaleFee(feeAmt));
         }
 
         for (uint256 i = 0; i < len; i++) {
@@ -304,9 +321,24 @@ contract OmniVaultCreator is IOmniVaultCreator, Initializable, AccessControlUpgr
      * @param signature The signature provided by the proposer.
      */
     function _verifyRiskDisclosure(bytes memory signature) internal view {
-        bytes32 ethSignedHash = MessageHashUtils.toEthSignedMessageHash(bytes(RISK_DISCLOSURE));
-        address signer = ECDSA.recover(ethSignedHash, signature);
+        bytes32 structHash = keccak256(
+            abi.encode(RISK_DISCLOSURE_TYPEHASH, keccak256(bytes(RISK_DISCLOSURE)), msg.sender)
+        );
 
+        bytes32 hash = _hashTypedDataV4(structHash);
+        address signer = ECDSA.recover(hash, signature);
         require(signer == msg.sender, "VC-IRDS-01");
+    }
+
+    /**
+     * @notice Private function to scale fee amount for non standard tokens
+     * @param _amount The amount to FEE_AMOUNT_DECIMALS
+     * @return scaledAmount The scaled amount for EVM transfer
+     */
+    function _scaleFee(uint256 _amount) private view returns (uint256 scaledAmount) {
+        if (feeScalingDecimals == 0) {
+            return _amount;
+        }
+        return _amount * 10 ** feeScalingDecimals;
     }
 }

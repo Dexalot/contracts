@@ -51,7 +51,7 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
     using ECDSA for bytes32;
 
     // version
-    bytes32 public constant VERSION = bytes32("2.1.1");
+    bytes32 public constant VERSION = bytes32("2.2.0");
 
     // rebalancer admin role
     bytes32 public constant REBALANCER_ADMIN_ROLE = keccak256("REBALANCER_ADMIN_ROLE");
@@ -59,8 +59,6 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
     bytes32 public constant PORTFOLIO_BRIDGE_ROLE = keccak256("PORTFOLIO_BRIDGE_ROLE");
     // volatility admin role
     bytes32 public constant VOLATILITY_ADMIN_ROLE = keccak256("VOLATILITY_ADMIN_ROLE");
-    // trusted forwarder role
-    bytes32 public constant TRUSTED_FORWARDER_ROLE = keccak256("TRUSTED_FORWARDER_ROLE");
     // typehash for same chain swaps
     bytes32 private constant ORDER_TYPEHASH =
         keccak256(
@@ -144,7 +142,6 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
 
         _grantRole(DEFAULT_ADMIN_ROLE, _owner);
         _grantRole(REBALANCER_ADMIN_ROLE, _swapSigner);
-        _grantRole(TRUSTED_FORWARDER_ROLE, _trustedForwarder);
         swapSigner = _swapSigner;
         wrappedNative = _wrappedNative;
         keepWrapped = _keepWrapped;
@@ -156,7 +153,7 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
      */
     // solhint-disable-next-line no-empty-blocks
     receive() external payable override {
-        require(hasRole(REBALANCER_ADMIN_ROLE, msg.sender) || msg.sender == wrappedNative, "RF-RAOW-01");
+        require(msg.sender == wrappedNative || hasRole(REBALANCER_ADMIN_ROLE, msg.sender), "RF-RAOW-01");
     }
 
     /**
@@ -198,6 +195,32 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
         }
 
         _executeOrder(_order, makerAmount, _takerAmount, destTrader, sender);
+    }
+
+    /**
+     * @notice Swaps two assets for another smart contract or EOA at the quoted price or better for the maker: the
+     * taker pays _takerAmount and takes _makerAmount, at most the quoted makerAmount.
+     * @dev This function can only be called after generating a firm quote from the RFQ API. Used when the amount
+     * the taker owes onwards and the amount it can pay are only known at execution, i.e. intent fills. The taker
+     * can pay more than the quoted takerAmount, anything above the quoted price stays in this contract.
+     * @param _order Trade parameters for swap generated from /api/rfq/firm
+     * @param _signature Signature of trade parameters generated from /api/rfq/firm
+     * @param _makerAmount Amount of makerAsset to pay out, at most the quoted makerAmount
+     * @param _takerAmount Amount of takerAsset the taker pays, at least the quoted price for _makerAmount
+     **/
+    function intentSwap(
+        Order calldata _order,
+        bytes calldata _signature,
+        uint256 _makerAmount,
+        uint256 _takerAmount
+    ) external payable nonReentrant {
+        address sender = _msgSender();
+        address destTrader = _verifyOrder(_order, _signature, sender);
+        require(_makerAmount <= _order.makerAmount, "RF-IMKA-01");
+        // the maker's price can't be worse than quoted: _makerAmount / _takerAmount <= makerAmount / takerAmount
+        require(_makerAmount * _order.takerAmount <= _order.makerAmount * _takerAmount, "RF-ITKA-01");
+
+        _executeOrder(_order, _makerAmount, _takerAmount, destTrader, sender);
     }
 
     /**
@@ -446,8 +469,10 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
         }
     }
 
+    // The forwarder is immutable: a role lookup here would cost every swap a storage read. To cut a forwarder off,
+    // stop signing quotes
     function _msgSender() internal view virtual override returns (address) {
-        if (msg.data.length >= ADDRESS_LENGTH && hasRole(TRUSTED_FORWARDER_ROLE, msg.sender)) {
+        if (msg.sender == trustedForwarder && msg.data.length >= ADDRESS_LENGTH) {
             return address(bytes20(msg.data[msg.data.length - ADDRESS_LENGTH:]));
         } else {
             return msg.sender;
@@ -525,19 +550,15 @@ contract DexalotRFQ is IDexalotRFQ, AccessControlEnumerable, EIP712, IERC1271, R
     function _verifyOrder(Order calldata _order, bytes calldata _signature, address _sender) private returns (address) {
         address destTrader = address(uint160(_order.nonceAndMeta >> 96));
 
-        bytes32 hashedStruct = keccak256(
-            abi.encode(
-                ORDER_TYPEHASH,
-                _order.nonceAndMeta,
-                _order.expiry,
-                _order.makerAsset,
-                _order.takerAsset,
-                _order.maker,
-                _order.taker,
-                _order.makerAmount,
-                _order.takerAmount
-            )
-        );
+        // keccak256(abi.encode(ORDER_TYPEHASH, _order)): the order is 8 static words, hashed straight from calldata
+        bytes32 hashedStruct;
+        bytes32 typehash = ORDER_TYPEHASH;
+        assembly ("memory-safe") {
+            let ptr := mload(0x40)
+            mstore(ptr, typehash)
+            calldatacopy(add(ptr, 0x20), _order, 0x100)
+            hashedStruct := keccak256(ptr, 0x120)
+        }
         _verifySwapInternal(
             _order.nonceAndMeta,
             uint32(_order.expiry),

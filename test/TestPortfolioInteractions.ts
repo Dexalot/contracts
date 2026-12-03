@@ -180,6 +180,7 @@ describe("Portfolio Interactions", () => {
         await expect(portfolioMain.depositTokenFromContract(trader2.address, Utils.fromUtf8("NONE"), Utils.toWei(deposit_amount))).to.be.revertedWith("P-ETNS-01");
         // fail for quantity more than balance
         await expect(portfolioMain.depositTokenFromContract(owner.address, USDT, Utils.toWei('1001'))).to.revertedWith("P-NETD-01");
+        // await portfolioMain.depositTokenFromContract(owner.address, USDT, Utils.toWei('1001'));
     });
 
     // ALOT, SLIME ..

@@ -39,4 +39,6 @@ interface IPortfolioMain {
         uint256 _quantity,
         IPortfolioBridge.BridgeProvider _bridge
     ) external payable;
+
+    function tokenMap(bytes32 symbol) external view returns (IERC20Upgradeable);
 }

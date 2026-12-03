@@ -30,7 +30,7 @@ contract OmniVaultExecutor is IOmniVaultExecutor, AccessControlUpgradeable {
     // Trusted contracts to interact with + corresponding token access level
     mapping(address => ContractAccess) public trustedContracts;
 
-    // Weekly gas topup amount for the trading bot
+    // Daily gas topup amount for the trading bot
     uint256 public gasTopupAmount;
     // Timestamp of the previous gas topup
     uint256 public prevGasTopupTs;
@@ -73,14 +73,14 @@ contract OmniVaultExecutor is IOmniVaultExecutor, AccessControlUpgradeable {
     }
 
     /**
-     * @notice Tops up gas for the trading bot on a weekly basis
+     * @notice Tops up gas for the trading bot on a daily basis
      * @dev Only callable by addresses with the OMNITRADER_ROLE
      * @param _swap The encoded swap data containing the RFQ order and signature for
      * swapping to native currency on mainnet, if empty will top up with native currency
      * directly from Executor balance
      */
     function topupGas(bytes calldata _swap) external onlyRole(OMNITRADER_ROLE) {
-        require(prevGasTopupTs + 7 days < block.timestamp, "VE-TETG-01");
+        require(prevGasTopupTs + 1 days < block.timestamp, "VE-TETG-01");
         prevGasTopupTs = block.timestamp;
         uint256 topupAmount = gasTopupAmount;
         _topupGas(topupAmount, _swap);
@@ -171,8 +171,8 @@ contract OmniVaultExecutor is IOmniVaultExecutor, AccessControlUpgradeable {
     }
 
     /**
-     * @notice Sets the weekly gas topup amount for the trading bot
-     * @param _amount The amount of gas to top up weekly
+     * @notice Sets the daily gas topup amount for the trading bot
+     * @param _amount The amount of gas to top up daily
      */
     function setGasTopupAmount(uint256 _amount) external onlyRole(DEFAULT_ADMIN_ROLE) {
         uint256 oldAmount = gasTopupAmount;
@@ -181,7 +181,7 @@ contract OmniVaultExecutor is IOmniVaultExecutor, AccessControlUpgradeable {
     }
 
     function VERSION() external pure virtual returns (bytes32) {
-        return bytes32("1.2.1");
+        return bytes32("1.2.2");
     }
 
     /**

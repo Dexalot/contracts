@@ -49,7 +49,7 @@ contract OmniVaultExecutorSubTest is Test {
     function test_Initialize_SetsCorrectRoles() public {
         assertTrue(executor.hasRole(executor.DEFAULT_ADMIN_ROLE(), ADMIN));
         assertTrue(executor.hasRole(executor.OMNITRADER_ROLE(), omniTrader));
-        assertEq(executor.VERSION(), bytes32("1.2.1"));
+        assertEq(executor.VERSION(), bytes32("1.2.5"));
     }
 
     function test_SetFeeManager_Success() public {
@@ -114,7 +114,7 @@ contract OmniVaultExecutorSubTest is Test {
     }
 
     function test_TopupGas_RevertIf_CalledTooSoon() public {
-        vm.warp(block.timestamp + 3 days);
+        vm.warp(block.timestamp + 12 hours);
         bytes memory emptyData = new bytes(0);
 
         vm.prank(omniTrader);

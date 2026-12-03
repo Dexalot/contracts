@@ -1,24 +1,26 @@
 ------------------------------------|----------|----------|----------|----------|----------------|
 File                                |  % Stmts | % Branch |  % Funcs |  % Lines |Uncovered Lines |
 ------------------------------------|----------|----------|----------|----------|----------------|
- contracts/                         |      100 |    96.71 |      100 |      100 |                |
+ contracts/                         |       87 |    84.95 |    90.46 |    88.68 |                |
   BannedAccounts.sol                |      100 |      100 |      100 |      100 |                |
   DelayedTransfers.sol              |      100 |      100 |      100 |      100 |                |
+  DexalotRFQ.sol                    |        0 |        0 |        0 |        0 |... 808,810,815 |
+  DexalotRouter.sol                 |    56.67 |    39.66 |       75 |    56.34 |... 202,207,275 |
   Exchange.sol                      |      100 |      100 |      100 |      100 |                |
   ExchangeMain.sol                  |      100 |      100 |      100 |      100 |                |
   ExchangeSub.sol                   |      100 |      100 |      100 |      100 |                |
   GasStation.sol                    |      100 |    93.33 |      100 |      100 |                |
-  InventoryManager.sol              |      100 |      100 |      100 |      100 |                |
-  MainnetRFQ.sol                    |      100 |    99.37 |      100 |      100 |                |
+  InventoryManager.sol              |    98.36 |    97.92 |      100 |    98.72 |            165 |
+  MainnetRFQ.sol                    |    99.41 |    97.53 |      100 |    99.48 |            973 |
   OrderBooks.sol                    |      100 |      100 |      100 |      100 |                |
   Portfolio.sol                     |      100 |    95.65 |      100 |      100 |                |
-  PortfolioBridgeMain.sol           |      100 |    97.62 |      100 |      100 |                |
+  PortfolioBridgeMain.sol           |      100 |    97.73 |      100 |      100 |                |
   PortfolioBridgeSub.sol            |      100 |    96.51 |      100 |      100 |                |
   PortfolioMain.sol                 |      100 |    93.65 |      100 |      100 |                |
   PortfolioMinter.sol               |      100 |      100 |      100 |      100 |                |
-  PortfolioSub.sol                  |      100 |    93.26 |      100 |      100 |                |
-  PortfolioSubHelper.sol            |      100 |      100 |      100 |      100 |                |
-  TradePairs.sol                    |      100 |    94.64 |      100 |      100 |                |
+  PortfolioSub.sol                  |      100 |    91.49 |      100 |      100 |                |
+  PortfolioSubHelper.sol            |      100 |    98.15 |      100 |    98.48 |            291 |
+  TradePairs.sol                    |      100 |    94.29 |      100 |      100 |                |
  contracts/bridgeApps/              |      100 |      100 |      100 |      100 |                |
   DefaultBridgeApp.sol              |      100 |      100 |      100 |      100 |                |
   ICMApp.sol                        |      100 |      100 |      100 |      100 |                |
@@ -28,11 +30,17 @@ File                                |  % Stmts | % Branch |  % Funcs |  % Lines 
   IBridgeAggregator.sol             |      100 |      100 |      100 |      100 |                |
   IBridgeProvider.sol               |      100 |      100 |      100 |      100 |                |
   IDelayedTransfers.sol             |      100 |      100 |      100 |      100 |                |
+  IDexalotRFQ.sol                   |      100 |      100 |      100 |      100 |                |
   IERC1271.sol                      |      100 |      100 |      100 |      100 |                |
   IGasStation.sol                   |      100 |      100 |      100 |      100 |                |
   IInventoryManager.sol             |      100 |      100 |      100 |      100 |                |
   IMainnetRFQ.sol                   |      100 |      100 |      100 |      100 |                |
   INativeMinter.sol                 |      100 |      100 |      100 |      100 |                |
+  IOmniVaultCreator.sol             |      100 |      100 |      100 |      100 |                |
+  IOmniVaultExecutor.sol            |      100 |      100 |      100 |      100 |                |
+  IOmniVaultExecutorSub.sol         |      100 |      100 |      100 |      100 |                |
+  IOmniVaultManager.sol             |      100 |      100 |      100 |      100 |                |
+  IOmniVaultShare.sol               |      100 |      100 |      100 |      100 |                |
   IPortfolio.sol                    |      100 |      100 |      100 |      100 |                |
   IPortfolioBridge.sol              |      100 |      100 |      100 |      100 |                |
   IPortfolioBridgeSub.sol           |      100 |      100 |      100 |      100 |                |
@@ -47,22 +55,23 @@ File                                |  % Stmts | % Branch |  % Funcs |  % Lines 
   InventoryFeeCalculatorLibrary.sol |      100 |    93.75 |      100 |      100 |                |
   RBTLibrary.sol                    |      100 |      100 |      100 |      100 |                |
   UtilsLibrary.sol                  |      100 |      100 |      100 |      100 |                |
- contracts/others/                  |      100 |      100 |      100 |      100 |                |
-  Create3Factory.sol                |      100 |      100 |      100 |      100 |                |
-  Multicall2.sol                    |      100 |      100 |      100 |      100 |                |
- contracts/token/                   |      100 |       96 |      100 |      100 |                |
-  Airdrop.sol                       |      100 |      100 |      100 |      100 |                |
+ contracts/token/                   |      100 |    92.78 |      100 |      100 |                |
   AlotOFT.sol                       |      100 |      100 |      100 |      100 |                |
   AlotOFTAdapter.sol                |      100 |      100 |      100 |      100 |                |
   DexalotToken.sol                  |      100 |      100 |      100 |      100 |                |
   DexalotTokenOFT.sol               |      100 |      100 |      100 |      100 |                |
   DexalotTokenOFTMinter.sol         |      100 |      100 |      100 |      100 |                |
-  IncentiveDistributor.sol          |      100 |      100 |      100 |      100 |                |
-  MockToken.sol                     |      100 |      100 |      100 |      100 |                |
-  MockWrappedToken.sol              |      100 |    95.45 |      100 |      100 |                |
+  IncentiveDistributor.sol          |      100 |    91.67 |      100 |      100 |                |
   Staking.sol                       |      100 |    88.71 |      100 |      100 |                |
   TokenVestingCloneFactory.sol      |      100 |      100 |      100 |      100 |                |
   TokenVestingCloneable.sol         |      100 |    96.67 |      100 |      100 |                |
+ contracts/vaults/                  |        0 |        0 |        0 |        0 |                |
+  OmniVault.sol                     |      100 |      100 |      100 |      100 |                |
+  OmniVaultCreator.sol              |      100 |      100 |      100 |      100 |                |
+  OmniVaultExecutor.sol             |        0 |        0 |        0 |        0 |... 147,149,157 |
+  OmniVaultExecutorMain.sol         |        0 |        0 |        0 |        0 |    49,62,63,67 |
+  OmniVaultRegistry.sol             |      100 |      100 |      100 |      100 |                |
+  OmniVaultShare.sol                |      100 |      100 |      100 |      100 |                |
 ------------------------------------|----------|----------|----------|----------|----------------|
-All files                           |      100 |    96.84 |      100 |      100 |                |
+All files                           |    89.89 |    87.14 |    93.06 |     91.4 |                |
 ------------------------------------|----------|----------|----------|----------|----------------|
