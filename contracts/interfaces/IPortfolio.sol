@@ -84,7 +84,8 @@ interface IPortfolio {
         bytes32 symbol;
         bytes32 symbolId;
         bytes32 sourceChainSymbol;
-        bool isVirtual;
+        bool isVirtual; //1
+        uint16 yieldStakeBps; //2 Target percentage (0 - 10000 bps) of net deposits to stake in YieldAdapter
     }
 
     enum Tx {

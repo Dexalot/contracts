@@ -66,9 +66,9 @@ describe("Fee Treasury", () => {
         owner = acc.owner; trader1 = acc.trader1; trader2 = acc.trader2;
         treasurySafe = acc.treasurySafe; other1 = acc.other1;
 
-        const pc = await f.deployCompletePortfolio(true);
+        const pc = await f.deployCompleteAvaxPortfolio(true);
         portfolio = pc.portfolioSub;
-        portfolioMain = pc.portfolioMainnet;
+        portfolioMain = pc.portfolioMain;
         portfolioSubHelper = pc.portfolioSubHelper;
         alot = pc.alot;
 
@@ -184,7 +184,7 @@ describe("Fee Treasury", () => {
         expect(await balOf(treasurySafe.address, QT)).to.equal(heldQT);
         // ordinary accounts remain frozen out
         await expect(portfolio.connect(trader1).transferToken(trader2.address, QT, 1))
-            .to.be.revertedWith("P-AUCT-01");
+            .to.be.revertedWithCustomError(portfolio, "AuctionNotFinalized");
     });
 
     it("Should let the buyback vault convert on TradePairs through the dispatcher", async () => {

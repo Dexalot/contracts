@@ -180,6 +180,6 @@ describe('AlotOFT', () => {
     const txReq = OftFactory.getDeployTransaction('ALOT Token', 'ALOT', arbLZV2Endpoint.address, owner.address)
 
     const salt = ethers.utils.randomBytes(32);
-    await expect(create3Factory.connect(userA).deploy(salt, txReq.data!, {value: txReq.value})).to.be.revertedWith('Ownable:');
+    await expect(create3Factory.connect(userA).deploy(salt, txReq.data!, {value: txReq.value})).to.be.revertedWith(/Ownable:/);
   })
 });

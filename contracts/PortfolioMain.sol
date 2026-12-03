@@ -10,13 +10,24 @@ import "./interfaces/ITradePairs.sol";
 import "./interfaces/IPortfolioMain.sol";
 import "./interfaces/IBannedAccounts.sol";
 import "./interfaces/IWrappedToken.sol";
+import "./interfaces/IYieldAdapter.sol";
 
 /**
  * @title Mainnet Portfolio
- * @dev This contract is the gateway for deposits to the Dexalot L1(subnet).
- * It also processes withdrawal messages received from Dexalot L1 and releases the funds
- * to the requester's wallet
- * ExchangeMain needs to have DEFAULT_ADMIN_ROLE on PortfolioMain.
+ * @notice Host-chain custody gateway for deposits into Dexalot L1 and withdrawals back to users' wallets.
+ * @dev Locks user deposits on the host chain (wrapping native gas tokens into `wrappedNative` when
+ *      `nativeDepositsRestricted` is enabled), forwards cross-chain deposit messages through
+ *      `portfolioBridge`, and releases funds upon `Tx.WITHDRAW` messages from Dexalot L1.
+ *      Uses a Keeper-Driven Vault Buffer model when an external `IYieldAdapter` (e.g., BENQI, Aave V3, Aave V4)
+ *      is configured:
+ *      - User deposits remain idle in `PortfolioMain` (zero lending-protocol gas or revert surface on deposit)
+ *        until `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE` rebalances toward `yieldStakeBps`.
+ *      - User withdrawals pay directly from idle user reserves when the lending market is healthy and
+ *        `_quantity <= idle`, pull `shortfall` when `_quantity > idle`, and enforce pro-rata redemption
+ *        (`(_quantity * staked) / (idle + staked)`) when the lending market is impaired (`poolLiquidity < staked`)
+ *        so early withdrawers cannot drain the idle buffer while keeping `bridgeFeeCollected` isolated and
+ *        redeemable only by `DEFAULT_ADMIN_ROLE`.
+ *      `ExchangeMain` requires `DEFAULT_ADMIN_ROLE` on `PortfolioMain` to manage token and parameter updates.
  */
 
 // The code in this file is part of Dexalot project.
@@ -28,7 +39,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     using SafeERC20Upgradeable for IERC20Upgradeable;
 
     // version
-    bytes32 public constant VERSION = bytes32("2.7.0");
+    bytes32 public constant VERSION = bytes32("3.0.0");
 
     // bytes32 symbols to ERC20 token map
     mapping(bytes32 => IERC20Upgradeable) public tokenMap;
@@ -36,15 +47,19 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     // bytes32 symbols to amount of bridge fee collected
     mapping(bytes32 => uint256) public bridgeFeeCollected;
     // contract address that we trust to perform limited functions like deposit DD symbol
-    mapping(address => bool) public trustedContracts;
+    mapping(address => bool) public trustedContracts; // Obsolete as of 11/25/2026, use ON_BEHALF_ROLE instead
     // contract address to integrator organization name
-    mapping(address => string) public trustedContractToIntegrator;
+    mapping(address => string) public trustedContractToIntegrator; // Obsolete as of 11/25/2026
 
     // banned accounts contract address set externally with setBannedAccounts as part of deployment
     IBannedAccounts internal bannedAccounts;
     uint8 public minDepositMultiplier;
     bool public nativeDepositsRestricted;
     bytes32 public wrappedNative;
+
+    // Yield adapter contract for staking idle user reserves (e.g., Benqi/Aave V4 on AVAX, Aave V3/V4 on Arbitrum & Base)
+    IYieldAdapter public yieldAdapter;
+    bytes32 public constant ON_BEHALF_ROLE = keccak256("ON_BEHALF_ROLE");
 
     /**
      * @notice  Initializes the PortfolioMain contract
@@ -65,19 +80,27 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
             native,
             bytes32(0),
             native,
-            false
+            false,
+            0
         );
-        addTokenInternal(details, 0, 1 * 10 ** 16);
+        _addToken(details, 0, 1e16);
+    }
+
+    modifier onlyYieldAdapter() {
+        _onlyYieldAdapter();
+        _;
     }
 
     /**
      * @notice  Receive function to receive native tokens
-     * @dev     If sender is the wrappedNative token, do not process as a deposit
-     *          since it is a withdrawal from the wrappedNative token
+     * @dev     If sender is the yieldAdapter or wrappedNative token, do not process as a deposit
+     *          since it is a withdrawal from the adapter or wrappedNative token
      */
-    function handleReceive() internal override {
+    function _handleReceive() internal override {
+        // Check wrappedNative first to avoid a cold SLOAD of yieldAdapter under 2,300-gas reentrancy (unwrap via transfer)
         if (wrappedNative != 0 && msg.sender == address(tokenMap[wrappedNative])) return;
-        super.handleReceive();
+        if (msg.sender == address(yieldAdapter)) return;
+        super._handleReceive();
     }
 
     /**
@@ -87,10 +110,10 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
      * Native symbol is also added by default with 0 address.
      * @param   _symbol  Symbol of the token
      * @param   _tokenAddress  Address of the token
-     * @param   _decimals  Decimals of the token
+     * @param   _decimals  Decimals of the token on this chain
+     * @param   _l1Decimals  Decimals of the token on Dexalot L1 (subnet)
      * @param   _fee  Bridge Fee
      * @param   _gasSwapRatio  Amount of token to swap per ALOT
-
      */
     function addToken(
         bytes32 _symbol,
@@ -111,10 +134,11 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
             _symbol, //symbol
             bytes32(0), //symbolId
             _symbol, //sourceChainSymbol, it is always equal to symbol for PortfolioMain
-            false
+            false,
+            0
         );
 
-        addTokenInternal(details, _fee, _gasSwapRatio);
+        _addToken(details, _fee, _gasSwapRatio);
         if (_symbol == native) {
             nativeDepositsRestricted = false;
         }
@@ -122,62 +146,73 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
 
     /**
      * @notice  Internal function that implements the token addition
-     * @dev     The token tis not added o the PortfolioBridgeMain unlike in the Dexalot L1(subnet)
-     * Sample Token List in PortfolioMain: \
-     * Symbol, SymbolId, Decimals, address, auction mode (43114: Avalanche C-ChainId) \
-     * ALOT ALOT43114 18 0x5FbDB2315678afecb367f032d93F642f64180aa3 0 (Avalanche ALOT) \
-     * AVAX AVAX43114 18 0x0000000000000000000000000000000000000000 0 (Avalanche Native AVAX) \
-     * BTC.b BTC.b43114 8 0x59b670e9fA9D0A427751Af201D676719a970857b 0 \
-     * DEG DEG43114 18 0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf 2 \
-     * LOST LOST43114 18 0x162A433068F51e18b7d13932F27e66a3f99E6890 0 \
-     * SLIME SLIME43114 18 0x2B0d36FACD61B71CC05ab8F3D2355ec3631C0dd5 0 \
-     * USDC USDC43114 6 0xD5ac451B0c50B9476107823Af206eD814a2e2580 0 \
-     * USDt USDt43114 6 0x38a024C0b412B9d1db8BC398140D00F5Af3093D4 0 \
-     * @param   _details  Token Details
+     * @dev     The token is not added to the PortfolioBridgeMain unlike in the Dexalot L1(subnet)
+     * Sample Token List in PortfolioMain:      * Symbol, SymbolId, Decimals, address, auction mode (43114: Avalanche C-ChainId)      * ALOT ALOT43114 18 0x5FbDB2315678afecb367f032d93F642f64180aa3 0 (Avalanche ALOT)      * AVAX AVAX43114 18 0x0000000000000000000000000000000000000000 0 (Avalanche Native AVAX)      * BTC.b BTC.b43114 8 0x59b670e9fA9D0A427751Af201D676719a970857b 0      * DEG DEG43114 18 0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf 2      * LOST LOST43114 18 0x162A433068F51e18b7d13932F27e66a3f99E6890 0      * SLIME SLIME43114 18 0x2B0d36FACD61B71CC05ab8F3D2355ec3631C0dd5 0      * USDC USDC43114 6 0xD5ac451B0c50B9476107823Af206eD814a2e2580 0      * USDt USDt43114 6 0x38a024C0b412B9d1db8BC398140D00F5Af3093D4 0      * @param   _details  Token Details
      * @param   _fee  Bridge Fee
      * @param   _gasSwapRatio  Amount of token to swap per ALOT
      */
-    function addTokenInternal(TokenDetails memory _details, uint256 _fee, uint256 _gasSwapRatio) internal override {
-        super.addTokenInternal(_details, _fee, _gasSwapRatio);
+    function _addToken(TokenDetails memory _details, uint256 _fee, uint256 _gasSwapRatio) internal override {
+        super._addToken(_details, _fee, _gasSwapRatio);
         // Tokens can't be used to swap gas by default
-        setBridgeParamInternal(_details.symbol, _fee, _gasSwapRatio, _details.symbol == bytes32("ALOT") ? true : false);
+        _setBridgeParam(_details.symbol, _fee, _gasSwapRatio, _details.symbol == bytes32("ALOT"));
         if (_details.symbol != native) {
-            require(_details.tokenAddress != address(0), "P-ZADDR-01");
+            _checkNonZero(_details.tokenAddress);
             IERC20MetadataUpgradeable assetIERC20 = IERC20MetadataUpgradeable(_details.tokenAddress);
-            require(UtilsLibrary.stringToBytes32(assetIERC20.symbol()) == _details.symbol, "P-TSDM-01");
-            require(assetIERC20.decimals() == _details.decimals, "P-TDDM-01");
+            if (UtilsLibrary.stringToBytes32(assetIERC20.symbol()) != _details.symbol) {
+                revert PortfolioErrors.TokenSymbolMismatch();
+            }
+            if (assetIERC20.decimals() != _details.decimals) {
+                revert PortfolioErrors.TokenDecimalsMismatch();
+            }
             tokenMap[_details.symbol] = IERC20MetadataUpgradeable(_details.tokenAddress);
         }
     }
 
     /**
      * @notice  Removes the given token from the portfolio. Native token removal is allowed if only the wrapped
-     * version of the token needs to be supported.
-     * @dev     Only callable by admin and portfolio should be paused. Makes sure there are no
-     * in-flight deposit/withdraw messages
+     *          version of the token needs to be supported.
+     * @dev     Only callable by admin when the portfolio is paused. Verifies zero balance and zero staked
+     *          principal in `yieldAdapter` (and revokes any outstanding ERC-20 allowance) before removal.
+     *          Admin should harvest any accrued yield via `yieldAdapter.harvestYield(_symbol)` before
+     *          removing the token or replacing the adapter.
+     *          Always removes the token on this contract's local `chainId`.
      * @param   _symbol  Symbol of the token
+     * @param   _chainId  Unused chainId parameter (kept for interface compatibility; uses local `chainId`)
      */
-    function removeToken(bytes32 _symbol, uint32) public virtual override onlyRole(DEFAULT_ADMIN_ROLE) {
-        TokenDetails memory tokenDetails = tokenDetailsMap[_symbol];
+    function _removeToken(bytes32 _symbol, uint32 _chainId) internal virtual override {
+        _chainId; // silence unused variable warning
+        TokenDetails storage tokenDetails = tokenDetailsMap[_symbol];
         if (tokenDetails.symbol != bytes32(0)) {
-            require(
-                _symbol == native ? address(this).balance == 0 : tokenMap[_symbol].balanceOf(address(this)) == 0,
-                "P-NZBL-01"
-            );
+            IERC20Upgradeable token = tokenMap[_symbol];
+            bool isNative = (_symbol == native);
+            address assetAddr = isNative ? address(0) : address(token);
+            uint256 bal = UtilsLibrary.getBalance(assetAddr, address(this));
+            IYieldAdapter adapter = yieldAdapter;
+            if (address(adapter) != address(0)) {
+                if (adapter.principalStaked(assetAddr) != 0) {
+                    revert DexalotErrors.NonZeroBalance();
+                }
+            }
+            if (bal != 0) {
+                revert DexalotErrors.NonZeroBalance();
+            }
             // If native is removed, native deposits gets restricted by default
-            if (_symbol == native) {
+            if (isNative) {
                 nativeDepositsRestricted = true;
             } else {
+                // Revoke any outstanding yieldAdapter allowance before removing token from tokenMap
+                if (address(adapter) != address(0) && token.allowance(address(this), address(adapter)) > 0) {
+                    token.safeApprove(address(adapter), 0);
+                }
                 // Native doesn't exist in tokenMap as it is not an ERC20
                 delete (tokenMap[_symbol]);
             }
         }
-        super.removeToken(_symbol, chainId); // Can only remove the local chain's tokens in the mainnet
+        super._removeToken(_symbol, chainId); // Can only remove the local chain's tokens in the mainnet
     }
-
     /**
      * @notice  Frontend function to get the ERC20 token
-     * @param   _symbol  symbol of the token
+     * @param   _symbol  Symbol of the token
      * @return  IERC20Upgradeable  ERC20 token
      */
     function getToken(bytes32 _symbol) external view override returns (IERC20Upgradeable) {
@@ -185,6 +220,9 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     }
 
     /**
+     * @notice  Deposits native gas tokens into the portfolio and bridges them to Dexalot L1 (subnet)
+     * @dev     If `nativeDepositsRestricted` is true, wraps the incoming native deposit into `wrappedNative`
+     *          before bridging. Refunds any truncation dust back to `_from`.
      * @param   _from  Address of the depositor
      * @param   _bridge  Enum for bridge type
      */
@@ -192,10 +230,13 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         address payable _from,
         IPortfolioBridge.BridgeProvider _bridge
     ) external payable override whenNotPaused nonReentrant {
-        require(_from == msg.sender || msg.sender == address(this), "P-OOWN-02"); // calls made by super.receive()
-        TokenDetails memory tokenDetails = tokenDetailsMap[nativeDepositsRestricted ? wrappedNative : native];
-        uint256 nativeBridgeFee = this.getNativeBridgeFee(_bridge);
-        require(msg.value >= nativeBridgeFee, "P-VLBF-01");
+        if (_from != msg.sender && msg.sender != address(this) && !hasRole(ON_BEHALF_ROLE, msg.sender)) {
+            revert DexalotErrors.UnauthorizedSender(); // calls made by super.receive()
+        }
+        if (_from == address(0)) revert DexalotErrors.ZeroAddress();
+        TokenDetails storage tokenDetails = tokenDetailsMap[nativeDepositsRestricted ? wrappedNative : native];
+        uint256 nativeBridgeFee = getNativeBridgeFee(_bridge);
+        if (msg.value < nativeBridgeFee) revert PortfolioErrors.InsufficientNativeBridgeFee();
 
         uint256 quantity = UtilsLibrary.truncateQuantity(
             msg.value - nativeBridgeFee,
@@ -203,21 +244,17 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
             tokenDetails.l1Decimals
         );
 
-        if (nativeDepositsRestricted) {
-            if (wrappedNative == bytes32(0)) {
-                revert("P-NDNS-01");
-            }
-            IWrappedToken wrappedToken = IWrappedToken(address(tokenMap[wrappedNative]));
-            wrappedToken.deposit{value: quantity}();
+        // Refund truncation dust before bridging so idle excludes refundable dust
+        if (msg.value - quantity - nativeBridgeFee > 0) {
+            _sendNative(_from, msg.value - quantity - nativeBridgeFee);
         }
 
-        // refund the extra amount
-        if (msg.value - quantity - nativeBridgeFee > 0) {
-            // solhint-disable-next-line avoid-low-level-calls
-            (bool success, ) = _from.call{value: msg.value - quantity - nativeBridgeFee}("");
-            require(success, "P-NQTR-01");
+        if (nativeDepositsRestricted) {
+            if (wrappedNative == bytes32(0)) revert PortfolioErrors.NativeDepositsNotSupported();
+            IWrappedToken(address(tokenMap[wrappedNative])).deposit{value: quantity}();
         }
-        deposit(
+
+        _deposit(
             _from,
             tokenDetails.symbol,
             quantity,
@@ -229,7 +266,9 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     }
 
     /**
-     * @param   _from  Address of the depositor
+     * @notice  Allows deposits from _from address or privilaged contracts on behalf of a given _from address
+     * @dev     Used by Dexalot's Vesting Contracts.
+     * @param   _from  Address to be credited with the deposit amount
      * @param   _symbol  Symbol of the token
      * @param   _quantity  Amount of token to deposit
      * @param   _bridge  Enum for bridge type
@@ -239,22 +278,29 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         bytes32 _symbol,
         uint256 _quantity,
         IPortfolioBridge.BridgeProvider _bridge
-    ) external payable whenNotPaused nonReentrant {
-        require(
-            _from == msg.sender ||
-                msg.sender == address(this) || // allow calls made by depositTokenFromContract
-                trustedContracts[msg.sender], // keeping it for backward compatibility
-            "P-OODT-01"
-        );
-        require(tokenList.contains(_symbol), "P-ETNS-01");
-        require(_quantity <= tokenMap[_symbol].balanceOf(_from), "P-NETD-01");
+    ) external payable override whenNotPaused nonReentrant {
+        if (_from != msg.sender && !hasRole(ON_BEHALF_ROLE, msg.sender)) {
+            revert DexalotErrors.UnauthorizedSender();
+        }
+        if (_from == address(0)) revert DexalotErrors.ZeroAddress();
+        TokenDetails storage tokenDetails = tokenDetailsMap[_symbol];
+        if (tokenDetails.symbol == bytes32(0)) revert DexalotErrors.TokenNotSupported();
+        IERC20Upgradeable token = tokenMap[_symbol];
+        if (_quantity > token.balanceOf(msg.sender)) revert DexalotErrors.InsufficientBalance();
 
         // Truncate quantity if l1Decimals < decimals
-        TokenDetails memory tokenDetails = tokenDetailsMap[_symbol];
         _quantity = UtilsLibrary.truncateQuantity(_quantity, tokenDetails.decimals, tokenDetails.l1Decimals);
 
-        tokenMap[_symbol].safeTransferFrom(_from, address(this), _quantity);
-        deposit(_from, _symbol, _quantity, _bridge, tokenDetails.decimals, tokenDetails.l1Decimals, msg.value);
+        token.safeTransferFrom(msg.sender, address(this), _quantity);
+        _deposit(_from, _symbol, _quantity, _bridge, tokenDetails.decimals, tokenDetails.l1Decimals, msg.value);
+    }
+
+    /**
+     * @notice  Returns the default bridge provider configured on PortfolioBridge
+     * @return  IPortfolioBridge.BridgeProvider  Default bridge provider enum
+     */
+    function getDefaultBridgeProvider() external view override returns (IPortfolioBridge.BridgeProvider) {
+        return portfolioBridge.getDefaultBridgeProvider();
     }
 
     /**
@@ -267,12 +313,25 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         uint32 defaultChain = portfolioBridge.getDefaultDestinationChain();
         if (portfolioBridge.userPaysFee(defaultChain, _bridge)) {
             // symbol, quantity, sender, options are unused in PortfolioBridgeMain, so passing empty values
-            return this.getBridgeFee(_bridge, defaultChain, bytes32(0), 0, address(0), bytes1(0));
+            return getBridgeFee(_bridge, defaultChain, bytes32(0), 0, address(0), bytes1(0));
         }
         return 0;
     }
 
-    function deposit(
+    /**
+     * @notice  Internal helper that validates deposit constraints and bridges the deposit to Dexalot L1
+     * @dev     Leaves net deposited funds safely idle in `PortfolioMain`; periodic staking toward
+     *          `yieldStakeBps` is executed asynchronously by `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE`
+     *          via `yieldAdapter.rebalanceYield(_symbol)`.
+     * @param   _from  Address credited on Dexalot L1
+     * @param   _symbol  Symbol of the deposited token
+     * @param   _quantity  Deposit amount in local token decimals
+     * @param   _bridge  Enum for bridge type
+     * @param   _fromDecimals  Decimals of the token on this chain
+     * @param   _toDecimals  Decimals of the token on Dexalot L1 (subnet)
+     * @param   _nativeBridgeFee  Native fee forwarded to `portfolioBridge`
+     */
+    function _deposit(
         address _from,
         bytes32 _symbol,
         uint256 _quantity,
@@ -281,15 +340,17 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         uint8 _toDecimals,
         uint256 _nativeBridgeFee
     ) private {
-        require(allowDeposit, "P-NTDP-01");
-        require(_quantity > this.getMinDepositAmount(_symbol), "P-DUTH-01");
-        require(!bannedAccounts.isBanned(_from), "P-BANA-01");
-        BridgeParams memory bridgeParam = bridgeParams[_symbol];
-        if (bridgeParam.fee > 0) {
-            bridgeFeeCollected[_symbol] = bridgeFeeCollected[_symbol] + bridgeParam.fee;
+        if (!allowDeposit) revert PortfolioErrors.DepositsPaused();
+        if (_quantity <= getMinDepositAmount(_symbol)) revert PortfolioErrors.DepositBelowMinimum();
+        if (bannedAccounts.isBanned(_from)) revert PortfolioErrors.AccountBanned();
+        {
+            uint256 fee = bridgeParams[_symbol].fee;
+            if (fee > 0) {
+                bridgeFeeCollected[_symbol] += fee;
+            }
+            _emitPortfolioEvent(_from, _symbol, _quantity, fee, Tx.DEPOSIT);
+            _quantity -= fee;
         }
-        emitPortfolioEvent(_from, _symbol, _quantity, bridgeParam.fee, Tx.DEPOSIT);
-
         // Nonce to be assigned in PBridge
         portfolioBridge.sendXChainMessage{value: _nativeBridgeFee}(
             portfolioBridge.getDefaultDestinationChain(),
@@ -299,7 +360,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
                 Tx.DEPOSIT,
                 UtilsLibrary.addressToBytes32(_from),
                 _symbol,
-                scaleQuantity(_quantity - bridgeParam.fee, _fromDecimals, _toDecimals),
+                _scaleQuantity(_quantity, _fromDecimals, _toDecimals),
                 block.timestamp,
                 bytes18(0)
             ),
@@ -308,27 +369,120 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     }
 
     /**
+     * @notice Ensures `PortfolioMain` holds sufficient user liquidity for an outgoing withdrawal
+     * @dev Excludes `bridgeFeeCollected[_symbol]` from idle user liquidity:
+     *      - Healthy market fast path (`_quantity <= idle` and `poolLiquidity >= staked`): pays directly
+     *        from idle reserves with zero external lending-pool redemptions.
+     *      - Shortfall / impaired-market pro-rata path: computes `shortfall = _quantity > idle ? _quantity - idle : 0`.
+     *        When the lending market is impaired (`poolLiquidity < staked`), enforces at least
+     *        `proRata = (_quantity * staked) / (idle + staked)` (capped at `staked`) so early withdrawers
+     *        cannot drain healthy idle reserves at the expense of subsequent withdrawers.
+     *      - Attempts `onWithdraw(tokenAddr, toRedeem)` bounded at `gasleft() / 2`; if that reverts (e.g., partial
+     *        or full pool freeze), emits {YieldWithdrawFailed} and falls back to mandatory `shortfall` (`0 < shortfall < toRedeem`)
+     *        so withdrawals never stall while sufficient liquidity exists.
+     *      - Reconciles the actual `withdrawn` amount returned by `yieldAdapter.onWithdraw` (and handles any
+     *        post-unwind shortfall even when `yieldAdapter` is unset): reverts with `YieldWithdrawalShortfall`
+     *        if `shortfall - withdrawn` exceeds `UtilsLibrary.maxRoundingDust(decimals)`. Within tolerance,
+     *        covers the rounding dust from `bridgeFeeCollected[_symbol]` first (pre-seedable via
+     *        `fundBridgeFeeBuffer`) so users receive 100% payout, deducting only any uncovered remainder
+     *        from `actualQuantity`.
+     * @param _symbol Symbol of the token being withdrawn
+     * @param _quantity Requested withdrawal amount
+     * @return actualQuantity Effective payout amount after accounting for any uncovered rounding dust
+     */
+    function _ensureLiquidity(bytes32 _symbol, uint256 _quantity) private returns (uint256 actualQuantity) {
+        actualQuantity = _quantity;
+        bool isNative = (_symbol == native);
+        address tokenAddr = isNative ? address(0) : address(tokenMap[_symbol]);
+
+        uint256 bal = UtilsLibrary.getBalance(tokenAddr, address(this));
+        uint256 fees = bridgeFeeCollected[_symbol];
+        uint256 idle = bal > fees ? bal - fees : 0;
+
+        uint256 shortfall = _quantity > idle ? _quantity - idle : 0;
+        uint256 toRedeem = shortfall;
+        uint256 withdrawn;
+
+        if (address(yieldAdapter) != address(0)) {
+            uint256 staked = yieldAdapter.principalStaked(tokenAddr);
+            if (staked > 0) {
+                uint256 poolLiq;
+                try yieldAdapter.getAvailableLiquidity(tokenAddr) returns (uint256 liq) {
+                    poolLiq = liq;
+                } catch {}
+
+                if (poolLiq < staked) {
+                    uint256 totalFunds = idle + staked;
+                    uint256 proRata = _quantity >= totalFunds ? staked : (_quantity * staked) / totalFunds;
+                    if (proRata > toRedeem) {
+                        toRedeem = proRata;
+                    }
+                }
+            }
+
+            if (toRedeem > 0) {
+                try yieldAdapter.onWithdraw{gas: gasleft() / 2}(tokenAddr, toRedeem) returns (uint256 w) {
+                    withdrawn = w;
+                } catch {
+                    emit YieldWithdrawFailed(_symbol, tokenAddr, toRedeem);
+                    if (shortfall > 0 && shortfall < toRedeem) {
+                        try yieldAdapter.onWithdraw{gas: gasleft() / 2}(tokenAddr, shortfall) returns (uint256 w2) {
+                            withdrawn = w2;
+                        } catch {
+                            emit YieldWithdrawFailed(_symbol, tokenAddr, shortfall);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (shortfall > withdrawn) {
+            uint256 dust = shortfall - withdrawn;
+            uint256 maxDust = UtilsLibrary.maxRoundingDust(tokenDetailsMap[_symbol].decimals);
+            if (dust > maxDust) {
+                revert PortfolioErrors.YieldWithdrawalShortfall();
+            }
+            // Cover dust from collected bridge fees / yield / admin buffer first so users receive 100% payout
+            if (fees >= dust) {
+                bridgeFeeCollected[_symbol] = fees - dust;
+            } else {
+                if (fees > 0) {
+                    bridgeFeeCollected[_symbol] = 0;
+                }
+                actualQuantity -= (dust - fees);
+            }
+        }
+    }
+
+    /**
      * @notice  Sets the bridge provider fee & gasSwapRatio per ALOT for the given token and usedForGasSwap flag
-     * @dev     Called by PortfolioSub.initialize() as well as setBridgeParam()
-     * We can never set a token gasSwapRatio to 0 in the mainnet
+     * @dev     Called by PortfolioSub.initialize() as well as setBridgeParam().
+     *          We can never set a token gasSwapRatio to 0 in the mainnet.
+     *          Because we want users to deposit more than what's going to be swapped out for them to end up
+     *          with a portion of their token in their Dexalot L1(subnet) portfolio after the swap, `gasSwapRatio`
+     *          is updated daily with an offchain app using current market prices (except ALOT which is always 1:1).
      * @param   _symbol  Symbol of the token
      * @param   _fee  Fee to be set
      * @param   _gasSwapRatio  Amount of token to swap per ALOT. Used to control min deposit amount in the mainnet
-     * Because we want users to deposit more than whats going to be swapped out for them to end up a portion of their
-     * token in their Dexalot L1(subnet) portfolio after the swap. gasSwapRatio will be updated daily with an offchain app with
-     * the current market pricesexcept for ALOT which is always 1 to 1. Daily update is sufficient as it is multiplied
-     * by 1.9 to calculate the min deposit Amount.
-     * _usedForGasSwap  not used in the mainnet
+     * @param   _usedForGasSwap  Unused in mainnet (always overridden to `false`)
      */
-    function setBridgeParamInternal(bytes32 _symbol, uint256 _fee, uint256 _gasSwapRatio, bool) internal override {
-        require(_gasSwapRatio > 0, "P-GSRO-01");
+    function _setBridgeParam(
+        bytes32 _symbol,
+        uint256 _fee,
+        uint256 _gasSwapRatio,
+        bool _usedForGasSwap
+    ) internal override {
+        _usedForGasSwap; // silence unused variable warning
+        if (_gasSwapRatio == 0) revert PortfolioErrors.InvalidGasSwapRatio();
 
-        TokenDetails memory token = tokenDetailsMap[_symbol];
+        TokenDetails storage token = tokenDetailsMap[_symbol];
         // Ensure fee is correctly scaled if l1Decimals < decimals
         if (token.l1Decimals < token.decimals) {
-            require(_fee % 10 ** (token.decimals - token.l1Decimals) == 0, "P-SBPD-01");
+            if (_fee % 10 ** (token.decimals - token.l1Decimals) != 0) {
+                revert PortfolioErrors.InvalidBridgeParamDecimals();
+            }
         }
-        super.setBridgeParamInternal(_symbol, _fee, _gasSwapRatio, false);
+        super._setBridgeParam(_symbol, _fee, _gasSwapRatio, false);
     }
 
     /**
@@ -338,7 +492,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
      * @param   _symbol  Symbol of the token
      * @return  uint256  Minimum DepositAmount
      */
-    function getMinDepositAmount(bytes32 _symbol) external view returns (uint256) {
+    function getMinDepositAmount(bytes32 _symbol) public view override returns (uint256) {
         BridgeParams storage bridgeParam = bridgeParams[_symbol];
         return ((bridgeParam.fee + bridgeParam.gasSwapRatio) * minDepositMultiplier) / 10;
     }
@@ -346,10 +500,10 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  Sets the minimum deposit multiplier
      * @dev     The multiplier entered will always be divided by 10
-     * @param   _minDepositMultiplier  multiplier for minimum deposits
+     * @param   _minDepositMultiplier  Multiplier for minimum deposits
      */
     function setMinDepositMultiplier(uint8 _minDepositMultiplier) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(_minDepositMultiplier >= 10, "P-MDML-01"); // min 10 ==> 10/10
+        if (_minDepositMultiplier < 10) revert PortfolioErrors.InvalidMinDepositMultiplier(); // min 10 ==> 10/10
         emit ParameterUpdated(bytes32("PortfolioMain"), "P-MINDEP-MULT", minDepositMultiplier, _minDepositMultiplier);
         minDepositMultiplier = _minDepositMultiplier;
     }
@@ -357,77 +511,32 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  List of Minimum Deposit Amounts
      * @dev     The user has to have at least 1.9 as much for bridge fee (if set) + any potential gas token swap
-     * @return  bytes32[]  tokens uint256[] amounts  .
+     * @return  tokens   Array of registered token symbols
+     * @return  amounts  Array of corresponding minimum deposit amounts
      */
-    function getMinDepositAmounts() external view returns (bytes32[] memory, uint256[] memory) {
-        bytes32[] memory tokens = new bytes32[](tokenList.length());
-        uint256[] memory amounts = new uint256[](tokenList.length());
+    function getMinDepositAmounts() external view returns (bytes32[] memory tokens, uint256[] memory amounts) {
+        uint256 len = tokenList.length();
+        tokens = new bytes32[](len);
+        amounts = new uint256[](len);
 
-        for (uint256 i = 0; i < tokenList.length(); ++i) {
-            BridgeParams storage bridgeParam = bridgeParams[tokenList.at(i)];
-            tokens[i] = tokenList.at(i);
-            amounts[i] = ((bridgeParam.fee + bridgeParam.gasSwapRatio) * minDepositMultiplier) / 10;
+        for (uint256 i = 0; i < len; ++i) {
+            bytes32 sym = tokenList.at(i);
+            tokens[i] = sym;
+            amounts[i] = getMinDepositAmount(sym);
         }
-        return (tokens, amounts);
-    }
-
-    /**
-     * @notice  Adds the given contract to trusted contracts in order to provide excluded functionality
-     * @dev     Only callable by admin
-     * @param   _contract  Address of the contract to be added
-     * @param   _organization  Organization of the contract to be added
-     */
-    function addTrustedContract(
-        address _contract,
-        string calldata _organization
-    ) external override onlyRole(DEFAULT_ADMIN_ROLE) {
-        trustedContracts[_contract] = true;
-        trustedContractToIntegrator[_contract] = _organization;
-        emit AddressSet(_organization, "P-ADD-TRUSTEDCONTRACT", _contract, _contract);
-    }
-
-    /**
-     * @param   _contract  Address of the contract
-     * @return  bool  True if the contract is trusted
-     */
-    function isTrustedContract(address _contract) external view override returns (bool) {
-        return trustedContracts[_contract];
-    }
-
-    /**
-     * @notice  Removes the given contract from trusted contracts
-     * @dev     Only callable by admin
-     * @param   _contract  Address of the contract to be removed
-     */
-    function removeTrustedContract(address _contract) external override onlyRole(DEFAULT_ADMIN_ROLE) {
-        trustedContracts[_contract] = false;
-        emit AddressSet(trustedContractToIntegrator[_contract], "P-REMOVE-TRUSTED-CONTRACT", _contract, _contract);
-    }
-
-    /**
-     * @notice  Allows deposits from trusted contracts on behalf of a given _from address
-     * @dev     Used by Avalaunch for DD deposits and Dexalot Vesting Contracts.
-     * Keeping for backward compatibility instead of using ON_BEHALF_ROLE.
-     * Forwards the call to depositToken with native bridge fee and default bridge provider.
-     * @param   _from  Address to be credited with the deposit amount
-     * @param   _symbol  Symbol of the token
-     * @param   _quantity  Amount of token to deposit
-     */
-    function depositTokenFromContract(address _from, bytes32 _symbol, uint256 _quantity) external payable override {
-        require(trustedContracts[msg.sender], "P-AOTC-01"); // keeping it for backward compatibility
-        this.depositToken{value: msg.value}(_from, _symbol, _quantity, portfolioBridge.getDefaultBridgeProvider());
     }
 
     /**
      * @notice  Sets banned accounts contract address
-     * @param  _address  address of the banned accounts contract
+     * @param   _address  Address of the banned accounts contract
      */
     function setBannedAccounts(address _address) external onlyRole(DEFAULT_ADMIN_ROLE) {
         bannedAccounts = IBannedAccounts(_address);
     }
 
     /**
-     * @return  IBannedAccounts  banned accounts contract
+     * @notice  Returns the configured banned accounts contract
+     * @return  IBannedAccounts  Banned accounts contract
      */
     function getBannedAccounts() external view returns (IBannedAccounts) {
         return bannedAccounts;
@@ -446,31 +555,41 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     ) external override nonReentrant onlyRole(PORTFOLIO_BRIDGE_ROLE) {
         if (_xfer.transaction == Tx.WITHDRAW) {
             address trader = UtilsLibrary.bytes32ToAddress(_xfer.trader);
-            require(trader != address(0), "P-ZADDR-02");
-            require(_xfer.quantity > 0, "P-ZETD-01");
-            TokenDetails memory tokenDetails = tokenDetailsMap[_xfer.symbol];
-            uint256 quantity = scaleQuantity(_xfer.quantity, tokenDetails.l1Decimals, tokenDetails.decimals);
+            if (trader == address(0)) revert DexalotErrors.ZeroAddress();
+            if (_xfer.quantity == 0) revert DexalotErrors.ZeroAmount();
+            TokenDetails storage tokenDetails = tokenDetailsMap[_xfer.symbol];
+            uint256 quantity = _scaleQuantity(_xfer.quantity, tokenDetails.l1Decimals, tokenDetails.decimals);
 
-            bool unwrapToken = processOptions(_xfer, quantity);
+            quantity = _ensureLiquidity(_xfer.symbol, quantity);
+
+            if (UtilsLibrary.isOptionSet(_xfer.customdata[0], uint8(Options.GASAIRDROP)) && quantity == 0) {
+                revert PortfolioErrors.AirdropRequiresPositivePayout();
+            }
+
+            bool unwrapToken = _processOptions(_xfer, quantity);
 
             if (_xfer.symbol == native || unwrapToken) {
                 //Withdraw native
-                // solhint-disable-next-line avoid-low-level-calls
-                (bool success, ) = trader.call{value: quantity}("");
-                require(success, "P-WNFA-01");
+                _sendNative(trader, quantity);
             } else {
                 //Withdraw Token
                 //We don't check the AuctionMode of the token in the mainnet. If Dexalot L1 allows the message to be sent
                 //Then the token is no longer is auction
                 tokenMap[_xfer.symbol].safeTransfer(trader, quantity);
             }
-            emitPortfolioEvent(trader, _xfer.symbol, quantity, 0, _xfer.transaction);
+            _emitPortfolioEvent(trader, _xfer.symbol, quantity, 0, _xfer.transaction);
         } else {
-            revert("P-PTNS-02");
+            revert PortfolioErrors.UnsupportedTransactionType();
         }
     }
 
-    function processOptions(IPortfolio.XFER calldata _xfer, uint256 quantity) private returns (bool unwrapToken) {
+    /**
+     * @notice  Processes custom withdrawal flags (such as unwrapping `wrappedNative` to native gas tokens)
+     * @param   _xfer  Incoming withdrawal transfer payload
+     * @param   quantity  Amount of `wrappedNative` to unwrap if `Options.UNWRAP` is set
+     * @return  unwrapToken  True if `wrappedNative` was unwrapped into native gas tokens
+     */
+    function _processOptions(IPortfolio.XFER calldata _xfer, uint256 quantity) private returns (bool unwrapToken) {
         if (_xfer.customdata[0] == 0) {
             return false;
         }
@@ -480,8 +599,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
             _xfer.symbol == wrappedNative;
 
         if (unwrapToken) {
-            IWrappedToken wrappedToken = IWrappedToken(address(tokenMap[wrappedNative]));
-            wrappedToken.withdraw(quantity);
+            IWrappedToken(address(tokenMap[wrappedNative])).withdraw(quantity);
         }
     }
 
@@ -493,35 +611,142 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
      */
     function collectBridgeFees(bytes32[] calldata _symbols) external nonReentrant onlyRole(DEFAULT_ADMIN_ROLE) {
         for (uint256 i = 0; i < _symbols.length; ++i) {
-            require(tokenList.contains(_symbols[i]), "P-ETNS-02");
+            if (!tokenList.contains(_symbols[i])) revert DexalotErrors.TokenNotSupported();
             uint256 bcf = bridgeFeeCollected[_symbols[i]];
             if (bcf > 0) {
                 bridgeFeeCollected[_symbols[i]] = 0;
-                tokenMap[_symbols[i]].safeTransfer(msg.sender, bcf);
+                _symbols[i] == native
+                    ? _sendNative(msg.sender, bcf)
+                    : tokenMap[_symbols[i]].safeTransfer(msg.sender, bcf);
             }
         }
     }
 
     /**
-     * @notice  Allows the owner to withdraw the fees collected in AVAX from the bridge
-     * @dev     Collect fees to pay for the bridge as native token
-     * @dev     Only the owner can call this function
-     */
-    function collectNativeBridgeFees() external nonReentrant onlyRole(DEFAULT_ADMIN_ROLE) {
-        uint256 bcf = bridgeFeeCollected[native];
-        bridgeFeeCollected[native] = 0;
-        // solhint-disable-next-line avoid-low-level-calls
-        (bool success, ) = msg.sender.call{value: bcf}("");
-        require(success, "P-CNFF-01");
-    }
-
-    /**
-     * @notice Set the wrapped native token address
+     * @notice Set the wrapped native token symbol
      * @dev Only callable by admin
-     * @param _wrappedNative Address of the wrapped native token
+     * @param _wrappedNative Symbol of the wrapped native token
      */
     function setWrappedNative(bytes32 _wrappedNative) external onlyRole(DEFAULT_ADMIN_ROLE) {
         wrappedNative = _wrappedNative;
+    }
+
+    /**
+     * @notice Sets or updates the YieldAdapter address
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Before replacing an active adapter, admins should
+     *      call `setYieldStakeBps(symbol, 0)` for all staked tokens to revoke ERC-20 allowances,
+     *      harvest accrued interest via `harvestYield`, and withdraw principal via
+     *      `withdrawPrincipalToPortfolio` (enforced by `hasStakedPrincipal()`).
+     * @param _yieldAdapter Address of the YieldAdapter (or address(0) to disable)
+     */
+    function setYieldAdapter(address _yieldAdapter) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (_yieldAdapter != address(0)) {
+            if (IYieldAdapter(_yieldAdapter).portfolioMain() != address(this)) revert DexalotErrors.OnlyAdmin();
+        }
+        IYieldAdapter oldAdapter = yieldAdapter;
+        if (address(oldAdapter) != address(0) && address(oldAdapter) != _yieldAdapter) {
+            if (oldAdapter.hasStakedPrincipal()) revert DexalotErrors.NonZeroBalance();
+        }
+        emit AddressSet("PORTFOLIO", "P-SET-YIELDADAPTER", address(oldAdapter), _yieldAdapter);
+        yieldAdapter = IYieldAdapter(_yieldAdapter);
+    }
+
+    /**
+     * @notice Sets the target yield-staking allocation in basis points for a supported token
+     * @dev Grants infinite approval (`type(uint256).max`) to `yieldAdapter` when `_yieldStakeBps > 0`
+     *      for non-native tokens (used by `yieldAdapter.rebalanceYield`), or revokes approval to `0`
+     *      when `_yieldStakeBps == 0`.
+     * @param _symbol Token symbol
+     * @param _yieldStakeBps Target allocation in basis points (`0`–`10000`)
+     */
+    function setYieldStakeBps(bytes32 _symbol, uint16 _yieldStakeBps) external onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (_symbol == native && nativeDepositsRestricted) revert PortfolioErrors.NativeDepositsNotSupported();
+        TokenDetails storage tokenDetails = tokenDetailsMap[_symbol];
+        if (tokenDetails.symbol == bytes32(0) || _yieldStakeBps > 10000) {
+            revert DexalotErrors.TokenNotSupported();
+        }
+        address adapterAddr = address(yieldAdapter);
+        if (_symbol != native && adapterAddr != address(0)) {
+            IERC20Upgradeable token = tokenMap[_symbol];
+            uint256 currentAllowance = token.allowance(address(this), adapterAddr);
+            if (_yieldStakeBps > 0 && currentAllowance == 0) {
+                token.safeApprove(adapterAddr, type(uint256).max);
+            } else if (_yieldStakeBps == 0 && currentAllowance > 0) {
+                token.safeApprove(adapterAddr, 0);
+            }
+        }
+
+        emit ParameterUpdated(_symbol, "P-SET-YIELDSTAKEBPS", tokenDetails.yieldStakeBps, _yieldStakeBps);
+        tokenDetails.yieldStakeBps = _yieldStakeBps;
+    }
+
+    /**
+     * @notice Allows `yieldAdapter` to pull idle native reserves during `rebalanceYield`
+     * @dev Only callable by the configured `yieldAdapter`
+     * @param _amount Amount of idle native funds to transfer to `yieldAdapter`
+     */
+    function pullNativeForYield(uint256 _amount) external override onlyYieldAdapter {
+        _sendNative(msg.sender, _amount);
+    }
+
+    /**
+     * @notice Receives harvested yield from `yieldAdapter` and credits it to `bridgeFeeCollected`
+     * @dev Only callable by the configured `yieldAdapter`. Yield can later be withdrawn by admin
+     *      via `collectBridgeFees`.
+     * @param _symbol Symbol of the token (including native)
+     * @param _amount Amount of yield credited
+     */
+    function creditYieldToBridgeFees(bytes32 _symbol, uint256 _amount) external payable override onlyYieldAdapter {
+        _creditBridgeFees(_symbol, _amount);
+    }
+
+    /**
+     * @notice Allows `DEFAULT_ADMIN_ROLE` to seed or top up `bridgeFeeCollected[_symbol]` directly
+     * @dev Pre-funding a tiny reserve buffer (e.g., $1 of USDC or 0.001 native/WETH) on zero-fee
+     *      markets or after `collectBridgeFees` guarantees `bridgeFeeCollected[_symbol] >= dust`
+     *      so users always receive 100% of `_quantity` on terminal lending-pool exits.
+     *      Topped-up funds remain owned by admin and withdrawable anytime via `collectBridgeFees`.
+     * @param _symbol Symbol of the token (including native)
+     * @param _amount Amount of tokens to add to `bridgeFeeCollected[_symbol]`
+     */
+    function fundBridgeFeeBuffer(
+        bytes32 _symbol,
+        uint256 _amount
+    ) external payable override nonReentrant onlyRole(DEFAULT_ADMIN_ROLE) {
+        if (_symbol == native && nativeDepositsRestricted) revert PortfolioErrors.NativeDepositsNotSupported();
+        _creditBridgeFees(_symbol, _amount);
+    }
+
+    /**
+     * @dev Shared helper validating and crediting incoming native or ERC-20 funds to `bridgeFeeCollected[_symbol]`
+     * @param _symbol Symbol of the token (including native)
+     * @param _amount Amount to transfer in and credit to `bridgeFeeCollected[_symbol]`
+     */
+    function _creditBridgeFees(bytes32 _symbol, uint256 _amount) private {
+        if (!tokenList.contains(_symbol) || _amount == 0) revert DexalotErrors.TokenNotSupported();
+
+        if (_symbol == native) {
+            if (msg.value != _amount) revert PortfolioErrors.InsufficientNativeBridgeFee();
+        } else {
+            if (msg.value != 0) revert PortfolioErrors.InsufficientNativeBridgeFee();
+            tokenMap[_symbol].safeTransferFrom(msg.sender, address(this), _amount);
+        }
+
+        bridgeFeeCollected[_symbol] += _amount;
+        emit BridgeFeesCredited(_symbol, msg.sender, _amount);
+    }
+
+    /**
+     * @notice  Sends native gas tokens to `_to` using a low-level call
+     * @param   _to  Recipient address
+     * @param   _amount  Amount of native tokens to send
+     */
+    function _sendNative(address _to, uint256 _amount) private {
+        UtilsLibrary.sendNative(_to, _amount);
+    }
+
+    function _onlyYieldAdapter() private view {
+        if (msg.sender != address(yieldAdapter)) revert DexalotErrors.OnlyAdmin();
     }
 
     /**
@@ -532,7 +757,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
      * @param   _feeCharged  Fee charged for the transaction
      * @param   transaction  Transaction type
      */
-    function emitPortfolioEvent(
+    function _emitPortfolioEvent(
         address _trader,
         bytes32 _symbol,
         uint256 _quantity,
@@ -542,7 +767,14 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         emit PortfolioUpdated(transaction, _trader, _symbol, _quantity, _feeCharged, 0, 0, _trader);
     }
 
-    function scaleQuantity(uint256 _quantity, uint8 _fromDecimals, uint8 _toDecimals) private pure returns (uint256) {
+    /**
+     * @notice  Scales a token quantity between `_fromDecimals` and `_toDecimals`
+     * @param   _quantity  Amount to scale
+     * @param   _fromDecimals  Source decimal precision
+     * @param   _toDecimals  Target decimal precision
+     * @return  uint256  Scaled token quantity
+     */
+    function _scaleQuantity(uint256 _quantity, uint8 _fromDecimals, uint8 _toDecimals) private pure returns (uint256) {
         if (_fromDecimals == _toDecimals) {
             return _quantity;
         }

@@ -195,6 +195,8 @@ contract BuybackVaultTest is Test {
     /// @dev Any selector that was not explicitly whitelisted must be refused
     function testFuzz_Dispatcher_RejectsUnwhitelistedSelector(bytes4 _selector) public {
         vm.assume(_selector != MockTarget.placeOrder.selector);
+        // the fuzzer seeds selectors from the vault's bytecode; those hit real functions, not the dispatcher
+        vm.assume(!_isVaultFunction(_selector));
         vm.prank(CONVERTER);
         (bool ok, bytes memory ret) = address(vault).call(abi.encodePacked(_selector, uint256(1)));
         assertFalse(ok);
@@ -264,6 +266,40 @@ contract BuybackVaultTest is Test {
         vm.expectRevert();
         vault.removeWhitelistedFunction(MockTarget.placeOrder.selector);
         vm.stopPrank();
+    }
+
+    function _isVaultFunction(bytes4 _selector) internal view returns (bool) {
+        bytes4[25] memory selectors = [
+            vault.CONVERTER_ROLE.selector,
+            vault.DEFAULT_ADMIN_ROLE.selector,
+            vault.TREASURER_ROLE.selector,
+            vault.VERSION.selector,
+            vault.burnAlot.selector,
+            vault.burnChainId.selector,
+            vault.burner.selector,
+            vault.getRoleAdmin.selector,
+            vault.grantRole.selector,
+            vault.hasRole.selector,
+            vault.incentiveDistributor.selector,
+            vault.initialize.selector,
+            vault.portfolio.selector,
+            vault.removeWhitelistedFunction.selector,
+            vault.renounceRole.selector,
+            vault.revokeRole.selector,
+            vault.sendRewards.selector,
+            vault.setIncentiveDistributor.selector,
+            vault.setPortfolio.selector,
+            vault.setTrustedContract.selector,
+            vault.setWhitelistedFunctions.selector,
+            vault.supportsInterface.selector,
+            vault.trustedContracts.selector,
+            vault.whitelistedFunctions.selector,
+            bytes4(0x4f1ef286) // upgradeToAndCall on the transparent proxy
+        ];
+        for (uint256 i = 0; i < selectors.length; ++i) {
+            if (selectors[i] == _selector) return true;
+        }
+        return false;
     }
 
     function _reason(bytes memory _ret) internal pure returns (string memory) {

@@ -3,8 +3,11 @@
 pragma solidity ^0.8.17;
 
 import "@openzeppelin/contracts/utils/Strings.sol";
+import "@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol";
 
 import "../interfaces/ITradePairs.sol";
+import "./DexalotErrors.sol";
+import "./PortfolioBridgeErrors.sol";
 
 /**
  * @title Common utility functions used across Dexalot's smart contracts.
@@ -16,6 +19,13 @@ import "../interfaces/ITradePairs.sol";
 // Copyright 2022 Dexalot.
 
 library UtilsLibrary {
+    enum NativeTransferError {
+        DEFAULT,
+        NATIVE_REFUND_FAILED,
+        FEE_REFUND_FAILED,
+        FEE_REFUND_FAILED_2
+    }
+
     /**
      * @notice  Checks the validity of price and quantity given the evm and display decimals.
      * @param   _value  price or quantity
@@ -111,6 +121,7 @@ library UtilsLibrary {
     function floor(uint256 _a, uint256 _m) internal pure returns (uint256) {
         return (_a / 10 ** _m) * 10 ** _m;
     }
+
     /**
      * @notice  Returns the commission to be paid.
      * @param   _amount  token quantity being swapped
@@ -227,6 +238,38 @@ library UtilsLibrary {
         id = stringToBytes32(string.concat(bytes32ToString(_symbol), Strings.toString(_srcChainId)));
     }
 
+    /**
+     * @notice Returns the maximum tolerated lending-protocol rounding dust for a token's decimals
+     * @dev 18-dec: 1e11 wei | 8-dec: 2 satoshis | 6-dec: 10 raw units
+     */
+    function maxRoundingDust(uint8 _decimals) internal pure returns (uint256) {
+        return _decimals > 8 ? 10 ** (_decimals - 7) : (_decimals == 8 ? 2 : 10);
+    }
+
+    function getBalance(address _token, address _account) internal view returns (uint256) {
+        return _token == address(0) ? _account.balance : IERC20Upgradeable(_token).balanceOf(_account);
+    }
+
+    function sendNative(address _to, uint256 _amount) internal {
+        sendNative(_to, _amount, NativeTransferError.DEFAULT);
+    }
+
+    function sendNative(address _to, uint256 _amount, NativeTransferError _errorType) internal {
+        // solhint-disable-next-line avoid-low-level-calls
+        (bool success, ) = _to.call{value: _amount}("");
+        if (!success) {
+            if (_errorType == NativeTransferError.NATIVE_REFUND_FAILED) {
+                revert DexalotErrors.NativeRefundFailed();
+            }
+            if (_errorType == NativeTransferError.FEE_REFUND_FAILED) {
+                revert PortfolioBridgeErrors.FeeRefundFailed();
+            }
+            if (_errorType == NativeTransferError.FEE_REFUND_FAILED_2) {
+                revert PortfolioBridgeErrors.FeeRefundFailed2();
+            }
+            revert DexalotErrors.NativeTransferFailed();
+        }
+    }
     // get quote amount
     /**
      * @notice  Returns the quote amount for a given price and quantity
