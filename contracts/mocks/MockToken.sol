@@ -18,7 +18,7 @@ contract MockToken is ERC20, AccessControlEnumerable {
     using SafeERC20 for IERC20;
 
     // version
-    bytes32 public constant VERSION = bytes32("1.0.2");
+    bytes32 public constant VERSION = bytes32("1.0.3");
 
     // create a role for minters
     bytes32 public constant MINTER_ROLE = keccak256("MINTER_ROLE");
@@ -77,6 +77,10 @@ contract MockToken is ERC20, AccessControlEnumerable {
 
     function mint(address _owner, uint256 _quantity) public onlyRole(MINTER_ROLE) {
         super._mint(_owner, _quantity);
+    }
+
+    function burn(address _owner, uint256 _quantity) public onlyRole(MINTER_ROLE) {
+        super._burn(_owner, _quantity);
     }
 
     function renameSymbol(string memory symbol_) public onlyRole(DEFAULT_ADMIN_ROLE) {

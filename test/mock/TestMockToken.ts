@@ -52,7 +52,10 @@ describe("MockToken", () => {
 
     it("Should rename token if needed", async function () {
         mock = await f.deployMockToken("MTOK", 18);
-        await expect(mock.connect(trader1).renameSymbol("MTK")).to.be.revertedWith("AccessControl: account");
+        const DEFAULT_ADMIN_ROLE = "0x0000000000000000000000000000000000000000000000000000000000000000";
+        await expect(mock.connect(trader1).renameSymbol("MTK")).to.be.revertedWith(
+          `AccessControl: account ${trader1.address.toLowerCase()} is missing role ${DEFAULT_ADMIN_ROLE}`
+      );
         await mock.renameSymbol("MTK");
         expect(await mock.symbol()).to.be.equal("MTK");
     });
@@ -98,9 +101,12 @@ describe("MockToken", () => {
 
     it("Should mint correctly from minter account increasing total supply", async function () {
         mock = await f.deployMockToken("MTOK", 18);
+        const MINTER_ROLE = "0x9f2df0fed2c77648de5860a4cc508cd0818c85b8b8a1ab4ceeef8d981c8956a6";
         // fail from non-minter
         await expect(mock.connect(trader1).mint(trader1.address, Utils.toWei(parseInt(10e6.toString()).toString())))
-            .to.be.revertedWith("AccessControl:");
+          .to.be.revertedWith(
+              `AccessControl: account ${trader1.address.toLowerCase()} is missing role ${MINTER_ROLE}`
+          );
         // succeed from minter
         await mock.connect(owner).mint(trader1.address, Utils.toWei(parseInt(10e6.toString()).toString()));
         expect(await mock.totalSupply()).to.be.equal(Utils.toWei(parseInt(10e6.toString()).toString()));
