@@ -1,3 +1,42 @@
+/**
+ * Dexalot BaseYieldAdapter Test Suite
+ *
+ * Tests shared BaseYieldAdapter mechanics: role management, pause/unpause, rebalanceYield,
+ * harvestYield liquidity caps, supply/withdraw rounding dust, reconcilePrincipal, and AaveV4Logic.
+ *
+ * ============================================================================
+ * HOW TO RUN & VALIDATE AUDIT TRACES + GLOBAL INVARIANTS
+ * ============================================================================
+ * 1. Standard run (global `afterEach` protocol invariants run silently on every test):
+ *      npx hardhat test ./test/TestBaseYieldAdapter.ts
+ *
+ * 2. Full state-delta & invariant audit trace (prints per-step delta boxes + `afterEach`
+ *    summaries to stdout and writes `coverage/audit-trace.md` & `coverage/audit-trace.jsonl`):
+ *      AUDIT_TRACE=true npx hardhat test ./test/TestBaseYieldAdapter.ts
+ *
+ * 3. Verbose debug logs (existing `debugLog` output + audit boxes):
+ *      TEST_DEBUG=true npx hardhat test ./test/TestBaseYieldAdapter.ts
+ *
+ * 4. Non-strict diagnostic mode (logs invariant violations as warnings without failing tests):
+ *      AUDIT_TRACE=true AUDIT_STRICT=false npx hardhat test ./test/TestBaseYieldAdapter.ts
+ *
+ * WHAT IS VALIDATED AUTOMATICALLY AFTER EVERY TEST (`registerGlobalInvariantHooks`):
+ *   - Solvency / Backing: `(pmUserIdle + principalStaked)` backs Subnet `tokenTotals` /
+ *     `InventoryManager` within `UtilsLibrary.maxRoundingDust(decimals)`, and
+ *     `principalStaked <= totalUnderlying + maxRoundingDust(decimals)`.
+ *   - Zero Stranded Adapter Balance: YieldAdapter holds `0` idle underlying & `0` WAVAX at rest.
+ *   - Allowance Hygiene: `PM -> Adapter` allowance is `0` when `yieldStakeBps == 0`, and
+ *     `Adapter -> LendingPool/Spoke/qiToken` allowance is `0` at rest.
+ *   - Share-Registry Sync: `supportedATokens[]` / `supportedQiTokens[]` have zero duplicates
+ *     and stay 1:1 synced with `isAToken` / `isQiToken`.
+ *
+ * HOW TO REVIEW RESULTS:
+ *   - Confirm every test prints `[Global Invariants :: PASS]` with no `INVARIANT_*` flags.
+ *   - Inspect `coverage/audit-trace.md` for step-by-step Before/After/Delta (Δ) tables,
+ *     and decoded events (`PM.`, `PSub.`, `Adapter.`, `InvMgr.`).
+ * ============================================================================
+ */
+
 import Utils from "./utils";
 import {
     AvalancheYieldAdapter,
@@ -6,6 +45,7 @@ import {
     PortfolioSub,
 } from "../typechain-types";
 import * as f from "./MakeTestSuite";
+import { auditStep, AuditAssetContext, markSyntheticDriftTest, registerGlobalInvariantHooks } from "./helpers/AuditTracer";
 import { expect } from "chai";
 import { ethers } from "hardhat";
 import { SignerWithAddress } from "@nomiclabs/hardhat-ethers/signers";
@@ -69,6 +109,14 @@ describe("BaseYieldAdapter", () => {
         srcChainListOrgId = f.getChains().cChain.chainListOrgId;
     });
 
+    // Global Idea #2 Hook: automatically enforces all 4 Vault-Buffer & Adapter invariants after EVERY test in this suite
+    registerGlobalInvariantHooks(() => ({
+        label: "AVAX",
+        portfolioMain,
+        portfolioSub,
+        yieldAdapter: avalancheYieldAdapter,
+    }));
+
     it("Should enforce role management (revokeRole, pause, unpause) and setPortfolioMain validation", async () => {
         const DEFAULT_ADMIN_ROLE = await avalancheYieldAdapter.DEFAULT_ADMIN_ROLE();
         const KEEPER_ROLE = await avalancheYieldAdapter.KEEPER_ROLE();
@@ -111,6 +159,7 @@ describe("BaseYieldAdapter", () => {
     });
 
     it("Should validate onWithdraw zero/insufficient/over-principal clamping and non-native rebalanceYield guard", async () => {
+        markSyntheticDriftTest(); // Impersonates portfolioMain with setHardhatBalance & direct onWithdraw without Subnet burn
         debugLog("\n=== [Base Test 2] onWithdraw Guards, Clamping & supportsNative Rebalance Guard ===");
         await ethers.provider.send("hardhat_impersonateAccount", [portfolioMain.address]);
         const pmSigner = await ethers.getSigner(portfolioMain.address);
@@ -518,12 +567,25 @@ describe("BaseYieldAdapter", () => {
             .to.not.emit(avalancheYieldAdapter, "PrincipalReconciled");
         debugLog("9.1 reconcilePrincipal no-op verified when principalStaked == 0");
 
+        const usdtRecCtx: AuditAssetContext = {
+            suite: "TestBaseYieldAdapter :: Base Test 9",
+            portfolioMain,
+            portfolioSub,
+            yieldAdapter: avalancheYieldAdapter,
+            hostSymbol: USDT,
+            underlyingAddress: usdt.address,
+            decimals: 18,
+            allowSyntheticBackingDrift: true,
+        };
+
         // 3. Stake 100 USDT -> when underlying >= oldPrincipal (healthy/yield), reconcilePrincipal is a no-op
         await usdt.mint(portfolioMain.address, Utils.toWei("100"));
-        await avalancheYieldAdapter.rebalanceYield(USDT);
+        await auditStep("9.2a Rebalance 100 USDT to 100% staked", usdtRecCtx, async () =>
+            avalancheYieldAdapter.rebalanceYield(USDT)
+        );
         await expect(avalancheYieldAdapter.reconcilePrincipal(usdt.address))
             .to.not.emit(avalancheYieldAdapter, "PrincipalReconciled");
-        debugLog("9.2 reconcilePrincipal no-op verified when underlying == oldPrincipal (100 USDT)");
+        debugLog("9.2b reconcilePrincipal no-op verified when underlying == oldPrincipal (100 USDT)");
 
         const expectedHex = ethers.utils.hexZeroPad(Utils.toWei("100").toHexString(), 32);
         let slotKey = "";
@@ -542,12 +604,15 @@ describe("BaseYieldAdapter", () => {
             slotKey,
             ethers.utils.hexZeroPad(Utils.toWei("85").toHexString(), 32),
         ]);
-        await expect(avalancheYieldAdapter.reconcilePrincipal(usdt.address))
-            .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
-            .withArgs(usdt.address, Utils.toWei("100"), Utils.toWei("85"))
-            .and.to.emit(avalancheYieldAdapter, "Rebalanced")
-            .withArgs(ethers.constants.HashZero, usdt.address, Utils.toWei("85"));
-        debugLog("9.3 Synced principalStaked 100 -> 85 USDT:", fmt(await avalancheYieldAdapter.principalStaked(usdt.address)));
+        await auditStep("9.3 reconcilePrincipal syncs 100 -> 85 USDT (> maxDust)", usdtRecCtx, async () => {
+            const tx = await avalancheYieldAdapter.reconcilePrincipal(usdt.address);
+            await expect(tx)
+                .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
+                .withArgs(usdt.address, Utils.toWei("100"), Utils.toWei("85"))
+                .and.to.emit(avalancheYieldAdapter, "Rebalanced")
+                .withArgs(ethers.constants.HashZero, usdt.address, Utils.toWei("85"));
+            return tx;
+        });
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(Utils.toWei("85"));
 
         // 5. Branch: `oldPrincipal > underlying` with `underlying <= maxDust` (50 wei <= 1e11) -> zeroes principalStaked to 0!
@@ -557,10 +622,13 @@ describe("BaseYieldAdapter", () => {
             slotKey,
             ethers.utils.hexZeroPad(BigNumber.from(50).toHexString(), 32),
         ]);
-        await expect(avalancheYieldAdapter.reconcilePrincipal(usdt.address))
-            .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
-            .withArgs(usdt.address, Utils.toWei("85"), 0);
-        debugLog("9.4 While paused, synced sub-dust underlying (50 wei) -> principalStaked:", fmt(await avalancheYieldAdapter.principalStaked(usdt.address)));
+        await auditStep("9.4 Paused reconcilePrincipal zeroes sub-dust underlying (50 wei -> 0)", usdtRecCtx, async () => {
+            const tx = await avalancheYieldAdapter.reconcilePrincipal(usdt.address);
+            await expect(tx)
+                .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
+                .withArgs(usdt.address, Utils.toWei("85"), 0);
+            return tx;
+        });
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(0);
         await avalancheYieldAdapter.unpause();
 
@@ -575,6 +643,7 @@ describe("BaseYieldAdapter", () => {
         await f.setHardhatBalance(pmSigner, Utils.toWei("1"));
         const curPmBal = await usdt.balanceOf(portfolioMain.address);
         if (curPmBal.gt(0)) await usdt.connect(pmSigner).transfer(owner.address, curPmBal);
+        await f.setHardhatBalance(pmSigner, BigNumber.from(0));
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
 
         await usdt.mint(portfolioMain.address, 20);
@@ -586,10 +655,32 @@ describe("BaseYieldAdapter", () => {
             ethers.utils.hexZeroPad(BigNumber.from(25).toHexString(), 32),
         ]);
 
-        await expect(avalancheYieldAdapter.reconcilePrincipal(usdt.address))
-            .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
-            .withArgs(usdt.address, 20, 0);
-        debugLog("9.5 Cleared sub-dust principal (20 wei) & sub-dust underlying (25 wei) -> principalStaked:", (await avalancheYieldAdapter.principalStaked(usdt.address)).toString());
+        await auditStep("9.5 reconcilePrincipal zeroes sub-dust principal (20 wei) & underlying (25 wei)", usdtRecCtx, async () => {
+            const tx = await avalancheYieldAdapter.reconcilePrincipal(usdt.address);
+            await expect(tx)
+                .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
+                .withArgs(usdt.address, 20, 0);
+            return tx;
+        });
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(0);
+
+        // 7. Branch: `oldPrincipal <= maxDust` while `underlying > maxDust` (receipt-token donation griefing) -> zeroes to 0!
+        await usdt.mint(portfolioMain.address, 15);
+        await avalancheYieldAdapter.rebalanceYield(USDT);
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(15);
+        // Simulate third-party qiToken donation pushing underlying to 5 USDT (>> maxDust)
+        await ethers.provider.send("hardhat_setStorageAt", [
+            mockQiUsdt.address,
+            slotKey,
+            ethers.utils.hexZeroPad(Utils.toWei("5").toHexString(), 32),
+        ]);
+        await auditStep("9.6 reconcilePrincipal zeroes sub-dust principal (15 wei) despite >maxDust donation (5 USDT)", usdtRecCtx, async () => {
+            const tx = await avalancheYieldAdapter.reconcilePrincipal(usdt.address);
+            await expect(tx)
+                .to.emit(avalancheYieldAdapter, "PrincipalReconciled")
+                .withArgs(usdt.address, 15, 0);
+            return tx;
+        });
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(0);
     });
 
@@ -624,11 +715,13 @@ describe("BaseYieldAdapter", () => {
         const slot5Key = ethers.utils.solidityKeccak256(["uint256", "uint256"], [avalancheYieldAdapter.address, 5]);
         await ethers.provider.send("hardhat_setStorageAt", [mockQiUsdt.address, slot5Key, ethers.constants.HashZero]);
 
+        const origPmBal10 = await ethers.provider.getBalance(portfolioMain.address);
         await ethers.provider.send("hardhat_impersonateAccount", [portfolioMain.address]);
         const pmSigner = await ethers.getSigner(portfolioMain.address);
         await f.setHardhatBalance(pmSigner, Utils.toWei("1"));
         await avalancheYieldAdapter.connect(pmSigner).onWithdraw(usdt.address, Utils.toWei("10"));
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
+        await ethers.provider.send("hardhat_setBalance", [portfolioMain.address, origPmBal10.toHexString()]);
 
         debugLog("10.3 Zero remainingUnderlying on partial onWithdraw(10) -> principal:", fmt(await avalancheYieldAdapter.principalStaked(usdt.address)));
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(0);
@@ -662,11 +755,47 @@ describe("BaseYieldAdapter", () => {
             fmt(await aaveAdapter.callStatic.getTotalUnderlying(weth.address)),
             "| burnExtra: 2 wei"
         );
+        // Verify Aave V3 paused reserve returns 0 available liquidity (AAVE_V3_PAUSED_MASK)
+        expect(await aaveAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
+        await (mockAavePool as any).setReservePaused(weth.address, true);
+        expect(await aaveAdapter.getAvailableLiquidity(weth.address)).to.equal(0);
+        await (mockAavePool as any).setReservePaused(weth.address, false);
+        expect(await aaveAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
+
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 2);
         await expect(aaveAdapter.harvestYield(WETH))
             .to.be.revertedWithCustomError(aaveAdapter, "NoYieldAvailable");
         debugLog("10.5 AFTER harvest -> reverted with NoYieldAvailable (post-withdraw underlying < principal)");
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 0);
+
+        // 5. Paused `withdrawPrincipalToPortfolio` liquidity cap on Aave V3:
+        //    5a. `liq == 0` (Aave reserve paused -> getAvailableLiquidity == 0) returns 0 cleanly while adapter is paused
+        await aaveAdapter.pause();
+        await (mockAavePool as any).setReservePaused(weth.address, true);
+        expect(await aaveAdapter.callStatic.withdrawPrincipalToPortfolio(weth.address)).to.equal(0);
+        await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
+        expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
+        await (mockAavePool as any).setReservePaused(weth.address, false);
+
+        //    5b. Partial Aave V3 liquidity (`0 < liq (30 WETH) < principal (80 WETH)`) rescues 30 WETH while paused
+        const aWethCash = await weth.balanceOf(aWeth.address);
+        const drainAmt = aWethCash.sub(Utils.toWei("30"));
+        await ethers.provider.send("hardhat_impersonateAccount", [aWeth.address]);
+        const aTokenSigner = await ethers.getSigner(aWeth.address);
+        await f.setHardhatBalance(aTokenSigner, Utils.toWei("1"));
+        await weth.connect(aTokenSigner).transfer(owner.address, drainAmt);
+        await f.setHardhatBalance(aTokenSigner, BigNumber.from(0));
+        await ethers.provider.send("hardhat_stopImpersonatingAccount", [aWeth.address]);
+
+        await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
+        expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("50"));
+
+        //    5c. Restore drained cash and finish unwinding remaining 50 WETH while paused
+        await weth.connect(owner).transfer(aWeth.address, drainAmt);
+        await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
+        expect(await aaveAdapter.principalStaked(weth.address)).to.equal(0);
+        await aaveAdapter.unpause();
+        debugLog("10.6 Verified paused withdrawPrincipalToPortfolio (liq==0, partial liq=30, and full unwind)");
     });
     it("Should cover all remaining non-reentrant branches across BaseYieldAdapter, AvalancheYieldAdapter, and AaveV4Logic", async () => {
         debugLog("\n=== [Base Test 11] Remaining Non-Reentrant Branches (onlyInitializing, toStake==0, withdrawn==0, _supply NONE, AaveV4Logic) ===");
@@ -724,6 +853,7 @@ describe("BaseYieldAdapter", () => {
             .to.be.revertedWithCustomError(avalancheYieldAdapter, "NoYieldAvailable");
 
         // Also cover `_withdrawBenqi` when `_recipient != address(this)` and `withdrawn == 0`
+        const origPmBal11 = await ethers.provider.getBalance(portfolioMain.address);
         await ethers.provider.send("hardhat_impersonateAccount", [portfolioMain.address]);
         const pmSigner = await ethers.getSigner(portfolioMain.address);
         await f.setHardhatBalance(pmSigner, Utils.toWei("1"));
@@ -731,6 +861,7 @@ describe("BaseYieldAdapter", () => {
             .to.emit(avalancheYieldAdapter, "Withdrawn")
             .withArgs(usdt.address, 0);
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
+        await ethers.provider.send("hardhat_setBalance", [portfolioMain.address, origPmBal11.toHexString()]);
         await (mockQiUsdt as any).setMockRedeemRoundingLoss(0);
         debugLog("11.3 Covered harvestYield `if (withdrawn == 0)` revert & _withdrawBenqi zero-delta path");
 
@@ -783,5 +914,132 @@ describe("BaseYieldAdapter", () => {
             .to.be.revertedWithCustomError(avalancheYieldAdapter, "NoYieldAvailable");
         await hub.setTransferShortfall(assetId, 0);
         debugLog("11.4 Covered AaveV4Logic hub==0 & actualReceived<withdrawn branches + _withdrawAaveV4 zero-return");
+
+        // 5. AvalancheYieldAdapter `supportedQiTokens` swap-and-pop + targeted 3-arg & 2-arg fallback `claimAndSweepBenqiRewards`
+        const qiTokenReward = await f.deployMockToken("QI", 18);
+        const CompFactory = await ethers.getContractFactory("MockBenqiComptroller");
+        const comp: any = await CompFactory.deploy(qiTokenReward.address);
+        await comp.deployed();
+        await avalancheYieldAdapter.setComptroller(comp.address);
+
+        // Re-setting same qiToken covers `!isQiToken[_qiToken]` false branch; replacing qiToken covers `_removeSupportedQiToken`
+        await avalancheYieldAdapter.setBenqiMarket(ethers.constants.AddressZero, mockQiAvax.address);
+        await avalancheYieldAdapter.withdrawPrincipalToPortfolio(usdt.address);
+        const mockQiUsdt2 = await (await ethers.getContractFactory("MockQiToken")).deploy(usdt.address, "BENQI USDT 2", "qiUSDT2");
+        await mockQiUsdt2.deployed();
+        await avalancheYieldAdapter.setBenqiMarket(usdt.address, mockQiUsdt2.address);
+
+        // Claim with active `supportedQiTokens.length > 0` (3-arg overload) including revert catch
+        await comp.setShouldRevert(true);
+        await avalancheYieldAdapter.claimAndSweepBenqiRewards(qiTokenReward.address, treasurySafe.address);
+        await comp.setShouldRevert(false);
+
+        await qiTokenReward.mint(comp.address, Utils.toWei("5"));
+        await comp.setRewardAccrued(0, avalancheYieldAdapter.address, Utils.toWei("5"));
+        await expect(avalancheYieldAdapter.claimAndSweepBenqiRewards(qiTokenReward.address, treasurySafe.address))
+            .to.emit(avalancheYieldAdapter, "RewardsClaimedAndSwept")
+            .withArgs(qiTokenReward.address, treasurySafe.address, Utils.toWei("5"));
+
+        // 6. Verify `_withdrawBenqi` `getCash()` clamp rescues available cash on `withdrawPrincipalToPortfolio` when pool is partially illiquid
+        //    (80 AVAX is currently staked in mockQiAvax from step 11.2)
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("30").toHexString()]);
+        await avalancheYieldAdapter.withdrawPrincipalToPortfolio(ethers.constants.AddressZero);
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("50"));
+        debugLog("11.5a Verified _withdrawBenqi getCash() clamp rescued 30 AVAX -> remaining principalStaked:", fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)));
+
+        // Restore remaining 50 AVAX cash and finish unwinding AVAX principal to 0 so `disableTokenRoute(AddressZero)` succeeds
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("50").toHexString()]);
+        await avalancheYieldAdapter.withdrawPrincipalToPortfolio(ethers.constants.AddressZero);
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(0);
+
+        // Disable all BENQI routes so `supportedQiTokens.length == 0` -> exercises 2-arg fallback (+ revert catch)
+        await avalancheYieldAdapter.disableTokenRoute(ethers.constants.AddressZero);
+        await avalancheYieldAdapter.disableTokenRoute(usdt.address);
+
+        await comp.setShouldRevert(true);
+        await avalancheYieldAdapter.claimAndSweepBenqiRewards(qiTokenReward.address, treasurySafe.address);
+        await comp.setShouldRevert(false);
+
+        await qiTokenReward.mint(comp.address, Utils.toWei("2"));
+        await comp.setRewardAccrued(0, avalancheYieldAdapter.address, Utils.toWei("2"));
+        await expect(avalancheYieldAdapter.claimAndSweepBenqiRewards(qiTokenReward.address, treasurySafe.address))
+            .to.emit(avalancheYieldAdapter, "RewardsClaimedAndSwept")
+            .withArgs(qiTokenReward.address, treasurySafe.address, Utils.toWei("2"));
+        debugLog("11.5b Covered supportedQiTokens tracking & 3-arg / 2-arg BENQI reward claim branches");
+    });
+
+    it("Should clear sub-dust principal in withdrawPrincipalToPortfolio and reconcilePrincipal despite share donations and zero liquidity", async () => {
+        markSyntheticDriftTest();
+        debugLog("\n=== [Base Test 12] Zero-Liquidity + Receipt-Token Donation Griefing Defense ===");
+
+        // 1. Setup 18-decimal ERC-20 market on BENQI (`qiUSDT`) & Aave V3 (`aWETH`)
+        const usdt = await f.deployMockToken("USDT", 18);
+        const USDT = Utils.fromUtf8("USDT");
+        await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
+        const mockQiUsdt = await f.addAvalancheBenqiMarket(
+            portfolioMain,
+            avalancheYieldAdapter,
+            usdt,
+            "BENQI USDT",
+            "qiUSDT",
+            10000
+        );
+
+        // Stake 100 USDT, then unwind leaving 50 wei sub-dust principal (`<= maxRoundingDust = 1e11`)
+        await usdt.mint(portfolioMain.address, Utils.toWei("100"));
+        await avalancheYieldAdapter.rebalanceYield(USDT);
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(Utils.toWei("100"));
+
+        // Withdraw 100 USDT - 50 wei via PortfolioMain so 50 wei principal dust remains
+        await ethers.provider.send("hardhat_impersonateAccount", [portfolioMain.address]);
+        const pmSigner = await ethers.getSigner(portfolioMain.address);
+        await f.setHardhatBalance(pmSigner, Utils.toWei("1"));
+        await avalancheYieldAdapter.connect(pmSigner).onWithdraw(usdt.address, Utils.toWei("100").sub(50));
+        await f.setHardhatBalance(pmSigner, BigNumber.from(0));
+        await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
+
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(50);
+
+        // 2. Third-party attacker donates 10 USDT of underlying/qiTokens to inflate getTotalUnderlying > maxRoundingDust
+        await usdt.mint(trader2.address, Utils.toWei("10"));
+        await usdt.connect(trader2).approve(mockQiUsdt.address, Utils.toWei("10"));
+        await mockQiUsdt.connect(trader2).mint(Utils.toWei("10"));
+        const attackerShares = await mockQiUsdt.balanceOf(trader2.address);
+        await mockQiUsdt.connect(trader2).transfer(avalancheYieldAdapter.address, attackerShares);
+        // Sync MockQiToken's underlyingBalances[adapter] to reflect transferred qiTokens if MockQiToken tracks per-account underlying
+        const curUnd = await avalancheYieldAdapter.callStatic.getTotalUnderlying(usdt.address);
+        if (curUnd.lte(Utils.toWei("1"))) {
+            await usdt.mint(owner.address, Utils.toWei("10"));
+            await usdt.connect(owner).approve(mockQiUsdt.address, Utils.toWei("10"));
+            await mockQiUsdt.connect(owner).accrueYield(avalancheYieldAdapter.address, Utils.toWei("10"));
+        }
+        expect(await avalancheYieldAdapter.callStatic.getTotalUnderlying(usdt.address)).to.be.gt(Utils.toWei("1"));
+
+        // 3. Drain 100% of market cash (`getAvailableLiquidity == 0`) so harvestYield cannot run
+        const poolCash = await usdt.balanceOf(mockQiUsdt.address);
+        await ethers.provider.send("hardhat_impersonateAccount", [mockQiUsdt.address]);
+        const qiSigner = await ethers.getSigner(mockQiUsdt.address);
+        await f.setHardhatBalance(qiSigner, Utils.toWei("1"));
+        await usdt.connect(qiSigner).transfer(owner.address, poolCash);
+        await f.setHardhatBalance(qiSigner, BigNumber.from(0));
+        await ethers.provider.send("hardhat_stopImpersonatingAccount", [mockQiUsdt.address]);
+
+        expect(await avalancheYieldAdapter.getAvailableLiquidity(usdt.address)).to.equal(0);
+        await expect(avalancheYieldAdapter.harvestYield(USDT)).to.be.revertedWithCustomError(
+            avalancheYieldAdapter,
+            "NoYieldAvailable"
+        );
+
+        // 4. `withdrawPrincipalToPortfolio` clears the 50-wei dust (`toWithdraw == 0 && principal <= maxDust`)
+        //    so `disableTokenRoute` and `setYieldAdapter` succeed immediately!
+        await portfolioMain.setYieldStakeBps(USDT, 0);
+        await expect(avalancheYieldAdapter.withdrawPrincipalToPortfolio(usdt.address))
+            .to.emit(avalancheYieldAdapter, "Rebalanced")
+            .withArgs(ethers.constants.HashZero, usdt.address, 0);
+
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(0);
+        await expect(avalancheYieldAdapter.disableTokenRoute(usdt.address)).to.not.be.reverted;
+        expect(await avalancheYieldAdapter.hasStakedPrincipal()).to.be.false;
+        await expect(portfolioMain.setYieldAdapter(ethers.constants.AddressZero)).to.not.be.reverted;
     });
 });

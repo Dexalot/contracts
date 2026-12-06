@@ -701,6 +701,12 @@ contract PortfolioBridgeMain is
     /**
      * @notice  Sends a best-effort, gas-capped native token airdrop to the recipient if `Options.GASAIRDROP` is set.
      * @dev     Uses a 20,000 gas stipend and emits `GasAirdropFailed` instead of reverting if the transfer fails.
+     *
+     *          DESIGN CHOICE (Best-Effort Gas Airdrop):
+     *          - Native gas airdrops are strictly best-effort and intentionally skipped (emitting `GasAirdropFailed`)
+     *            when `gasleft() < 60_000` or if the recipient call reverts/runs out of gas under the 20,000 stipend.
+     *          - Prevents a tight relayer gas budget, gas-griefing fallback, or reverting smart-contract receiver
+     *            from rolling back an already-settled cross-chain withdrawal or `CCTRADE`.
      * @param   options  First byte of `xfer.customdata` encoding option flags.
      * @param   trader   Bytes32-encoded recipient address.
      */
@@ -709,6 +715,11 @@ contract PortfolioBridgeMain is
         uint256 airdrop = gasAirdrop;
         if (airdrop != 0 && UtilsLibrary.isOptionSet(options, uint8(IPortfolio.Options.GASAIRDROP))) {
             address recipient = UtilsLibrary.bytes32ToAddress(trader);
+            // Ensure caller has enough gas for cold/new-account CALL base cost (36.6k) + 20k stipend + event headroom
+            if (gasleft() < 60000) {
+                emit GasAirdropFailed(recipient, airdrop);
+                return;
+            }
             // Best-effort, gas-capped airdrop; do not revert on failure
             // 20k gas stipend is sufficient for EOA or simple receiver logic
             // solhint-disable-next-line avoid-low-level-calls
@@ -718,7 +729,6 @@ contract PortfolioBridgeMain is
             }
         }
     }
-
     /**
      * @notice  Sets the native gas amount sent to recipients when `Options.GASAIRDROP` is enabled.
      * @dev     Only callable by DEFAULT_ADMIN_ROLE.

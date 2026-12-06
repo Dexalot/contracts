@@ -39,13 +39,18 @@ contract MockAaveV4Hub is IAaveV4Hub {
         transferShortfall[assetId] = shortfall;
     }
 
-    function getLiquidity(uint16 assetId) external view override returns (uint256) {
-        if (hasLiquidityOverride[assetId]) {
-            return liquidityOverride[assetId];
+    function getAssetLiquidity(uint256 assetId) public view override returns (uint256) {
+        uint16 id = uint16(assetId);
+        if (hasLiquidityOverride[id]) {
+            return liquidityOverride[id];
         }
-        address token = assetTokens[assetId];
+        address token = assetTokens[id];
         if (token == address(0)) return 0;
         return IERC20(token).balanceOf(address(this));
+    }
+
+    function getLiquidity(uint16 assetId) external view returns (uint256) {
+        return getAssetLiquidity(assetId);
     }
 
     function transferOut(uint16 assetId, address to, uint256 amount) external {
@@ -76,6 +81,7 @@ contract MockAaveV4Spoke is IAaveV4Spoke {
     // Optional test hooks for rounding / share-burn simulation
     mapping(uint256 => uint256) public supplyTruncation;
     mapping(uint256 => uint256) public burnExtraOnWithdraw;
+    mapping(uint256 => bool) public revertFiniteWithdraw;
     uint8 private constant PAUSED_MASK = 0x01;
     uint8 private constant FROZEN_MASK = 0x02;
     uint8 private constant BORROWABLE_MASK = 0x04;
@@ -96,9 +102,9 @@ contract MockAaveV4Spoke is IAaveV4Spoke {
                 hub: IAaveV4Hub(address(hub)),
                 assetId: assetId,
                 decimals: dec,
+                dynamicConfigKey: 0,
                 collateralRisk: 0,
-                flags: BORROWABLE_MASK,
-                dynamicConfigKey: 0
+                flags: BORROWABLE_MASK
             })
         );
         tokenToReserveId[underlying] = reserveId;
@@ -122,6 +128,10 @@ contract MockAaveV4Spoke is IAaveV4Spoke {
 
     function setBurnExtraOnWithdraw(uint256 reserveId, uint256 extra) external {
         burnExtraOnWithdraw[reserveId] = extra;
+    }
+
+    function setRevertFiniteWithdraw(uint256 reserveId, bool enabled) external {
+        revertFiniteWithdraw[reserveId] = enabled;
     }
 
     function getReserveCount() external view override returns (uint256) {
@@ -165,6 +175,9 @@ contract MockAaveV4Spoke is IAaveV4Spoke {
         require(res.underlying != address(0) && (res.flags & PAUSED_MASK) == 0, "MockAaveV4Spoke: invalid reserve");
 
         uint256 avail = userSupplied[reserveId][onBehalfOf];
+        if (revertFiniteWithdraw[reserveId] && amount != type(uint256).max) {
+            revert("MockAaveV4Spoke: share burn ceil rounding");
+        }
         withdrawnAmount = amount == type(uint256).max ? avail : amount;
         require(avail >= withdrawnAmount, "MockAaveV4Spoke: insufficient supply");
 

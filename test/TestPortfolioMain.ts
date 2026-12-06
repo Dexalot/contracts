@@ -1,6 +1,41 @@
 /**
- * The test runner for Dexalot PortfolioMain contract
- * Please do not test deposit/withdraw functions inside this test suite.
+ * Dexalot PortfolioMain Test Suite
+ *
+ * Tests PortfolioMain administration, FIFO idle-first vault-buffer liquidity management,
+ * keeper/admin impaired-pool rescue, fee buffers, dust tolerance, and token lifecycle on Avalanche C-Chain.
+ *
+ * ============================================================================
+ * HOW TO RUN & VALIDATE AUDIT TRACES + GLOBAL INVARIANTS
+ * ============================================================================
+ * 1. Standard run (global `afterEach` protocol invariants run silently on every test):
+ *      npx hardhat test ./test/TestPortfolioMain.ts
+ *
+ * 2. Full state-delta & invariant audit trace (prints per-step delta boxes + `afterEach`
+ *    summaries to stdout and writes `coverage/audit-trace.md` & `coverage/audit-trace.jsonl`):
+ *      AUDIT_TRACE=true npx hardhat test ./test/TestPortfolioMain.ts
+ *
+ * 3. Verbose debug logs (existing `debugLog` output + audit boxes):
+ *      TEST_DEBUG=true npx hardhat test ./test/TestPortfolioMain.ts
+ *
+ * 4. Non-strict diagnostic mode (logs invariant violations as warnings without failing tests):
+ *      AUDIT_TRACE=true AUDIT_STRICT=false npx hardhat test ./test/TestPortfolioMain.ts
+ *
+ * WHAT IS VALIDATED AUTOMATICALLY AFTER EVERY TEST (`registerGlobalInvariantHooks`):
+ *   - Solvency / Backing: `(pmUserIdle + principalStaked)` backs Subnet `tokenTotals` /
+ *     `InventoryManager` within `UtilsLibrary.maxRoundingDust(decimals)`, and
+ *     `principalStaked <= totalUnderlying + maxRoundingDust(decimals)`.
+ *   - Zero Stranded Adapter Balance: YieldAdapter holds `0` idle underlying & `0` WAVAX at rest.
+ *   - Allowance Hygiene: `PM -> Adapter` allowance is `0` when `yieldStakeBps == 0`, and
+ *     `Adapter -> LendingPool/Spoke/qiToken` allowance is `0` at rest.
+ *   - Share-Registry Sync: `supportedATokens[]` / `supportedQiTokens[]` have zero duplicates
+ *     and stay 1:1 synced with `isAToken` / `isQiToken`.
+ *
+ * HOW TO REVIEW RESULTS:
+ *   - Confirm every test prints `[Global Invariants :: PASS]` with no `INVARIANT_*` flags.
+ *   - Inspect `coverage/audit-trace.md` for step-by-step Before/After/Delta (Δ) tables,
+ *     decoded events (`PM.`, `PSub.`, `Adapter.`, `InvMgr.`), and any `NOTICE_SILENT_CATCH`
+ *     or `NOTICE_YIELD_WITHDRAW_FAILED_EVENT` notices.
+ * ============================================================================
  */
 
 import Utils from './utils';
@@ -17,6 +52,13 @@ import {
 } from "../typechain-types";
 
 import * as f from "./MakeTestSuite";
+import {
+    auditStep,
+    assertYieldInvariants,
+    AuditAssetContext,
+    markSyntheticDriftTest,
+    registerGlobalInvariantHooks,
+} from "./helpers/AuditTracer";
 
 import { expect } from "chai";
 import { ethers, upgrades } from "hardhat";
@@ -43,7 +85,6 @@ describe("Portfolio Main", () => {
     let auctionAdmin: SignerWithAddress;
     let trader1: SignerWithAddress;
     let trader2: SignerWithAddress;
-    let treasurySafe: SignerWithAddress;
 
     let factory: TokenVestingCloneFactory;
     let TokenVestingCloneable: TokenVestingCloneable__factory;
@@ -78,21 +119,21 @@ describe("Portfolio Main", () => {
     };
 
     // Fast dynamic slot lookup for `yieldAdapter` (checks 300..360 first, falls back to 0..450)
-    const findYieldAdapterSlot = async (expectedAdapterAddr: string) => {
-        const normalized = expectedAdapterAddr.toLowerCase().slice(2);
-        const candidates = [
-            ...Array.from({ length: 61 }, (_, i) => 300 + i),
-            ...Array.from({ length: 451 }, (_, i) => i),
-        ];
-        for (const s of candidates) {
-            const slotHex = ethers.utils.hexZeroPad(BigNumber.from(s).toHexString(), 32);
-            const val = await ethers.provider.getStorageAt(portfolioMain.address, slotHex);
-            if (val.toLowerCase().endsWith(normalized)) {
-                return slotHex;
-            }
-        }
-        throw new Error("yieldAdapter slot not found");
-    };
+    // const findYieldAdapterSlot = async (expectedAdapterAddr: string) => {
+    //     const normalized = expectedAdapterAddr.toLowerCase().slice(2);
+    //     const candidates = [
+    //         ...Array.from({ length: 61 }, (_, i) => 300 + i),
+    //         ...Array.from({ length: 451 }, (_, i) => i),
+    //     ];
+    //     for (const s of candidates) {
+    //         const slotHex = ethers.utils.hexZeroPad(BigNumber.from(s).toHexString(), 32);
+    //         const val = await ethers.provider.getStorageAt(portfolioMain.address, slotHex);
+    //         if (val.toLowerCase().endsWith(normalized)) {
+    //             return slotHex;
+    //         }
+    //     }
+    //     throw new Error("yieldAdapter slot not found");
+    // };
 
     before(async () => {
         const {
@@ -101,14 +142,14 @@ describe("Portfolio Main", () => {
             auctionAdmin: admin2,
             trader1: t1,
             trader2: t2,
-            treasurySafe: ts
+            //treasurySafe: ts
         } = await f.getAccounts();
         owner = owner1;
         admin = admin1;
         auctionAdmin = admin2;
         trader1 = t1;
         trader2 = t2;
-        treasurySafe = ts;
+        //treasurySafe = ts;
 
         debugLog("Owner", owner.address);
         debugLog("Admin", admin.address);
@@ -133,6 +174,14 @@ describe("Portfolio Main", () => {
         const { cChain } = f.getChains();
         srcChainListOrgId = cChain.chainListOrgId;
     });
+
+    // Global Idea #2 Hook: automatically enforces all 4 Vault-Buffer & Adapter invariants after EVERY test in this suite
+    registerGlobalInvariantHooks(() => ({
+        label: "AVAX",
+        portfolioMain,
+        portfolioSub,
+        yieldAdapter: avalancheYieldAdapter,
+    }));
 
     it("Should not initialize again after deployment", async function () {
         debugLog("\n=== [PM Test 1] Re-initialization Guard ===");
@@ -388,7 +437,7 @@ describe("Portfolio Main", () => {
 
         await portfolioMain.grantRole(await portfolioMain.PORTFOLIO_BRIDGE_ROLE(), owner.address);
 
-        let xfer: any = {
+        const xfer: any = {
             nonce: 0,
             transaction: 1, // DEPOSIT
             trader: Utils.addressToBytes32(trader2.address),
@@ -424,83 +473,89 @@ describe("Portfolio Main", () => {
         await expect(portfolioMain.processXFerPayload(xfer))
             .to.be.revertedWithCustomError(portfolioMain, "YieldWithdrawalShortfall");
     });
-    it("Should keep deposits idle until keeper rebalance, pay healthy withdrawals from idle, and enforce pro-rata redemption during pool impairment", async () => {
-        debugLog("\n=== [PM Test 13] Vault Buffer Idle Deposits, Healthy Idle Fast-Path & Impaired Pro-Rata ===");
+    it("Should keep deposits idle until keeper rebalance, settle <=idle withdrawals via FIFO fast-path, and refill/unwind via keeper rebalance during pool impairment", async () => {
+        debugLog("\n=== [PM Test 13] FIFO Idle-First Waterfall, Shortfall Redemption & Keeper Buffer Refill ===");
+        const auditCtx: AuditAssetContext = {
+            suite: "TestPortfolioMain :: PM Test 13",
+            portfolioMain,
+            portfolioSub,
+            yieldAdapter: avalancheYieldAdapter,
+            hostSymbol: AVAX,
+            underlyingAddress: ethers.constants.AddressZero,
+            decimals: 18,
+            trader: trader1.address,
+        };
+
         // 1. User deposits stay 100% idle in PortfolioMain until keeper calls rebalanceYield
-        await f.depositNative(portfolioMain, trader1, "100");
-        debugLog(
-            "13.1 After 100 AVAX deposit (before rebalance) -> staked:",
-            fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)),
-            "| idle:",
-            fmt(await ethers.provider.getBalance(portfolioMain.address))
+        await auditStep("13.1 Deposit 100 AVAX (stays 100% idle)", auditCtx, async () =>
+            f.depositNative(portfolioMain, trader1, "100")
         );
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(0);
         expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("100"));
 
-        await avalancheYieldAdapter.rebalanceYield(AVAX);
-        debugLog(
-            "13.2 After keeper rebalanceYield(AVAX) (8000 bps) -> staked:",
-            fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)),
-            "| idle:",
-            fmt(await ethers.provider.getBalance(portfolioMain.address))
+        await auditStep("13.2 Keeper rebalanceYield(AVAX) at 8000 bps", auditCtx, async () =>
+            avalancheYieldAdapter.rebalanceYield(AVAX)
         );
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
         expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("20"));
 
         // 2. Subsequent deposit stays idle (no user-triggered lending supply)
-        await f.depositNative(portfolioMain, trader1, "1");
-        debugLog(
-            "13.3 After 1 AVAX deposit -> staked unchanged:",
-            fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)),
-            "| idle:",
-            fmt(await ethers.provider.getBalance(portfolioMain.address))
+        await auditStep("13.3 Deposit 1 AVAX (no auto-supply)", auditCtx, async () =>
+            f.depositNative(portfolioMain, trader1, "1")
         );
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
         expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("21"));
 
-        // 3. Healthy pool (liq=80 >= staked=80): even when yieldStakeBps=0, withdrawals <= idle pay straight from idle
+        // 3. Healthy pool: withdrawals <= idle pay straight from idle even when yieldStakeBps=0
         await portfolioMain.setYieldStakeBps(AVAX, 0);
-        await f.withdrawToken(portfolioSub, trader1, AVAX, 18, "1");
-        debugLog(
-            "13.4 Healthy pool 1 AVAX withdraw (<= idle) -> staked unchanged:",
-            fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)),
-            "| idle:",
-            fmt(await ethers.provider.getBalance(portfolioMain.address))
+        await auditStep("13.4 Healthy pool withdraw 1 AVAX (<= idle)", auditCtx, async () =>
+            f.withdrawToken(portfolioSub, trader1, AVAX, 18, "1")
         );
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
         expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("20"));
 
-        // 4. Impaired pool (liq=40 < staked=80): withdrawing 10 AVAX (<= idle=20) enforces proRata = (10 * 80) / 100 = 8 AVAX
-        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("40").toHexString()]);
-        await f.withdrawToken(portfolioSub, trader1, AVAX, 18, "10");
-        const stakedAfterImpaired = await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero);
-        const idleAfterImpaired = await ethers.provider.getBalance(portfolioMain.address);
-        debugLog(
-            "13.5 Impaired pool (liq=40 < staked=80) 10 AVAX withdraw -> proRata=8 redeemed -> staked:",
-            fmt(stakedAfterImpaired),
-            "| idle:",
-            fmt(idleAfterImpaired)
+        // 4a. Impaired pool (liq=15 < staked=80): FIFO idle-first pays 12 AVAX (<= idle=20) straight from idle
+        //     with zero external calls, leaving 8 AVAX idle and 80 AVAX staked
+        await portfolioMain.setYieldStakeBps(AVAX, 8000);
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("15").toHexString()]);
+        await auditStep("13.5a Impaired pool FIFO idle withdraw 12 AVAX (<= idle=20)", auditCtx, async () =>
+            f.withdrawToken(portfolioSub, trader1, AVAX, 18, "12")
         );
-        expect(stakedAfterImpaired).to.equal(Utils.toWei("72"));
-        expect(idleAfterImpaired).to.equal(Utils.toWei("18"));
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("8"));
 
-        // 5. Restore pool liquidity and unwind via keeper rebalanceYield(AVAX) (yieldStakeBps == 0)
-        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("80").toHexString()]);
-        await avalancheYieldAdapter.rebalanceYield(AVAX);
-        debugLog(
-            "13.6 Keeper rebalanceYield(AVAX) at 0 bps -> staked:",
-            fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)),
-            "| idle:",
-            fmt(await ethers.provider.getBalance(portfolioMain.address))
+        // 4b. Keeper rebalanceYield(AVAX) at 8000 bps refills the hot buffer asynchronously from the impaired pool:
+        //     total user funds = 8 + 80 = 88 -> targetStaked = 70.4 -> pulls min(9.6, liq=15) = 9.6 AVAX into idle (17.6 idle)
+        await auditStep("13.5b Keeper rebalanceYield(AVAX) refills idle buffer (pulls 9.6 AVAX)", auditCtx, async () =>
+            avalancheYieldAdapter.rebalanceYield(AVAX)
+        );
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("70.4"));
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("17.6"));
+
+        // 4c. Withdrawal > idle (20 AVAX > 17.6 idle -> shortfall = 2.4 <= remaining liq 5.4) pulls strictly 2.4 AVAX shortfall
+        await auditStep("13.5c Shortfall withdraw 20 AVAX (17.6 idle + 2.4 pool shortfall)", auditCtx, async () =>
+            f.withdrawToken(portfolioSub, trader1, AVAX, 18, "20")
+        );
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("68"));
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(0);
+
+        // 5. Restore pool liquidity, set 0 bps, and unwind via keeper rebalanceYield(AVAX)
+        await portfolioMain.setYieldStakeBps(AVAX, 0);
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("68").toHexString()]);
+        await auditStep("13.6 Keeper rebalanceYield(AVAX) unwind at 0 bps", auditCtx, async () =>
+            avalancheYieldAdapter.rebalanceYield(AVAX)
         );
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(0);
-        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("90"));
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("68"));
 
         // 6. With staked == 0, withdrawal <= idle pays straight from idle
-        await f.withdrawToken(portfolioSub, trader1, AVAX, 18, "0.5");
-        debugLog("13.7 With staked=0, 0.5 AVAX withdraw -> idle:", fmt(await ethers.provider.getBalance(portfolioMain.address)));
+        await auditStep("13.7 Post-unwind withdraw 0.5 AVAX from idle", auditCtx, async () =>
+            f.withdrawToken(portfolioSub, trader1, AVAX, 18, "0.5")
+        );
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(0);
-        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("89.5"));
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("67.5"));
+
+        await assertYieldInvariants(auditCtx, "PM Test 13 Final Check");
     });
 
     it("Should enforce ON_BEHALF_ROLE for deposits on behalf of another user (including TokenVesting)", async function () {
@@ -728,6 +783,7 @@ describe("Portfolio Main", () => {
         await expect(portfolioMain.connect(adapterSigner).creditYieldToBridgeFees(USDT, 10, { value: 1 }))
             .to.be.revertedWithCustomError(portfolioMain, "InsufficientNativeBridgeFee");
 
+        await f.setHardhatBalance(adapterSigner, BigNumber.from(0));
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [avalancheYieldAdapter.address]);
         debugLog("16.1 Verified creditYieldToBridgeFees validation guards");
 
@@ -791,19 +847,20 @@ describe("Portfolio Main", () => {
         debugLog("16.6 Verified setYieldStakeBps(AVAX) & fundBridgeFeeBuffer(AVAX) revert under nativeDepositsRestricted");
     });
 
-    it("Should gracefully handle reverting getAvailableLiquidity and double-reverting onWithdraw in _ensureLiquidity", async () => {
-        debugLog("\n=== [PM Test 17] Reverting getAvailableLiquidity & Double-Revert Fallback in _ensureLiquidity ===");
+    it("Should isolate <=idle withdrawals from external pool reverts/illiquidity and revert cleanly on unpayable shortfall for retry", async () => {
+        markSyntheticDriftTest(); // Direct processXFerPayload & storage-patched route target intentionally diverge from Subnet
+        debugLog("\n=== [PM Test 17] Idle-First Isolation Against Broken/Illiquid Pools & Clean Shortfall Retry ===");
         await f.depositNative(portfolioMain, trader1, "100");
         await avalancheYieldAdapter.rebalanceYield(AVAX);
         const stakedBefore = await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero);
         expect(stakedBefore).to.equal(Utils.toWei("80"));
         debugLog("17.1 Deposited 100 AVAX & rebalanced -> staked:", fmt(stakedBefore), "| idle:", fmt(await ethers.provider.getBalance(portfolioMain.address)));
 
-        // 1. Force MockQiAvax redeemUnderlying to fail (error code = 1) AND set pool cash = 0:
-        //    - Withdrawal of 25 AVAX (> idle 20 AVAX -> shortfall = 5 AVAX, proRata = 20 AVAX)
-        //    - First onWithdraw(20 AVAX) reverts -> emits YieldWithdrawFailed(20 AVAX)
-        //    - Fallback onWithdraw(5 AVAX shortfall) ALSO reverts -> emits YieldWithdrawFailed(5 AVAX) -> reverts YieldWithdrawalShortfall
-        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, "0x0"]);
+        // 1. Force MockQiAvax redeemUnderlying to revert (`RedeemFailed(1)`):
+        //    - Withdrawal of 25 AVAX (> idle 20 AVAX -> shortfall = 5 AVAX) propagates `RedeemFailed(1)` cleanly so
+        //      the cross-chain bridge message stays unconsumed for retry!
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("40").toHexString()]);
+        await mockQiAvax.setMockRedeemErrorCode(1);
         await portfolioMain.grantRole(await portfolioMain.PORTFOLIO_BRIDGE_ROLE(), owner.address);
 
         const withdraw25 = {
@@ -815,35 +872,44 @@ describe("Portfolio Main", () => {
             timestamp: BigNumber.from(await f.latestTime()),
             customdata: Utils.emptyCustomData(),
         };
-        debugLog("17.2 Testing 25 AVAX withdraw (shortfall=5, proRata=20) with 0 pool cash -> expect double YieldWithdrawFailed + YieldWithdrawalShortfall");
+        debugLog("17.2 Testing 25 AVAX withdraw (shortfall=5) with broken pool -> expect RedeemFailed(1)");
         await expect(portfolioMain.processXFerPayload(withdraw25))
-            .to.be.revertedWithCustomError(portfolioMain, "YieldWithdrawalShortfall");
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "RedeemFailed")
+            .withArgs(1);
 
-        // 2. Withdraw 10 AVAX (<= idle 20 AVAX -> shortfall = 0, proRata = 8 AVAX) with 0 pool cash:
-        //    - onWithdraw(8 AVAX) reverts -> emits YieldWithdrawFailed(8 AVAX)
-        //    - shortfall == 0 -> skips second try/catch and pays 10 AVAX from idle!
-        await expect(
-            portfolioMain.processXFerPayload({
-                ...withdraw25,
-                nonce: 1,
-                quantity: Utils.toWei("10"),
-            })
-        )
-            .to.emit(portfolioMain, "YieldWithdrawFailed")
-            .withArgs(AVAX, ethers.constants.AddressZero, Utils.toWei("8"));
-        debugLog("17.3 After 10 AVAX withdraw w/ frozen pool -> idle:", fmt(await ethers.provider.getBalance(portfolioMain.address)));
+        // 2. Withdraw 10 AVAX (<= idle 20 AVAX -> shortfall = 0) while pool redemptions are broken:
+        //    FIFO idle-first makes ZERO external calls to the broken adapter/pool and settles immediately!
+        await portfolioMain.processXFerPayload({
+            ...withdraw25,
+            nonce: 1,
+            quantity: Utils.toWei("10"),
+        });
+        debugLog("17.3 After 10 AVAX <=idle withdraw w/ broken pool -> idle:", fmt(await ethers.provider.getBalance(portfolioMain.address)));
         expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("10"));
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
+        await mockQiAvax.setMockRedeemErrorCode(0);
 
-        // 3. Withdraw >= totalFunds (95 AVAX >= idle 10 + staked 80 = 90) hits `_quantity >= totalFunds ? staked : ...`
+        // 3. Zero pool cash (`poolLiq = 0`):
+        //    3a. Withdraw 2 AVAX (<= idle 10): settles from idle with zero external calls
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, "0x0"]);
+        await portfolioMain.processXFerPayload({
+            ...withdraw25,
+            nonce: 2,
+            quantity: Utils.toWei("2"),
+        });
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("8"));
+
+        //    3b. Withdraw > idle (95 AVAX > idle 8) with 0 pool cash reverts directly in `onWithdraw` (`MockQiAvax: native transfer failed`)
+        //        so the cross-chain withdrawal payload stays unconsumed for retry once pool cash returns!
         await expect(
             portfolioMain.processXFerPayload({
                 ...withdraw25,
-                nonce: 2,
+                nonce: 3,
                 quantity: Utils.toWei("95"),
             })
-        ).to.be.revertedWithCustomError(portfolioMain, "YieldWithdrawalShortfall");
+        ).to.be.revertedWith("MockQiAvax: native transfer failed");
 
-        // 4. Patch Aave V4 Hub reference or use broken target on ERC-20 so `getAvailableLiquidity` itself reverts -> caught by `try/catch {}`!
+        // 4. Even if ERC-20 route target is completely bricked/reverting, `<= idle` withdrawals never touch the adapter
         const usdt = await f.deployMockToken("USDT", 18);
         const USDT = Utils.fromUtf8("USDT");
         await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
@@ -852,14 +918,12 @@ describe("Portfolio Main", () => {
         await avalancheYieldAdapter.rebalanceYield(USDT);
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(Utils.toWei("80"));
 
-        // Overwrite tokenRoutes[usdt].target in storage to portfolioSub (has no `getCash()`, so `getAvailableLiquidity` reverts!)
         for (let slot = 0; slot <= 320; slot++) {
             const baseKey = ethers.utils.solidityKeccak256(["uint256", "uint256"], [usdt.address, slot]);
             const v0 = await ethers.provider.getStorageAt(avalancheYieldAdapter.address, baseKey);
             if (BigNumber.from(v0).gt(0)) {
                 const routeCheck = await avalancheYieldAdapter.tokenRoutes(usdt.address);
                 if (v0.toLowerCase().includes(routeCheck.target.toLowerCase().slice(2))) {
-                    // Packed `(Venue uint8, address target)` in same slot: preserve lowest byte (venue=1) + shifted address
                     const packed = ethers.utils.hexZeroPad(
                         BigNumber.from(portfolioSub.address).shl(8).or(1).toHexString(),
                         32
@@ -874,20 +938,35 @@ describe("Portfolio Main", () => {
             }
         }
 
-        // Now getAvailableLiquidity(usdt) reverts -> caught by `catch {}` (poolLiq = 0) -> onWithdraw reverts -> shortfall=0 pays 5 USDT from idle!
-        await expect(
-            portfolioMain.processXFerPayload({
-                nonce: 3,
-                transaction: 0,
-                trader: Utils.addressToBytes32(trader1.address),
-                symbol: USDT,
-                quantity: Utils.toWei("5"),
-                timestamp: BigNumber.from(await f.latestTime()),
-                customdata: Utils.emptyCustomData(),
-            })
-        ).to.emit(portfolioMain, "YieldWithdrawFailed");
-        debugLog("17.5 Reverting getAvailableLiquidity caught cleanly -> remaining USDT idle:", fmt(await usdt.balanceOf(portfolioMain.address)));
+        await portfolioMain.processXFerPayload({
+            nonce: 4,
+            transaction: 0,
+            trader: Utils.addressToBytes32(trader1.address),
+            symbol: USDT,
+            quantity: Utils.toWei("5"),
+            timestamp: BigNumber.from(await f.latestTime()),
+            customdata: Utils.emptyCustomData(),
+        });
         expect(await usdt.balanceOf(portfolioMain.address)).to.equal(Utils.toWei("15"));
+
+        // 5. Restore 5 AVAX cash in mockQiAvax (idle = 8 AVAX, staked = 80 AVAX):
+        //    - Admin emergency rescue (`setYieldStakeBps(0)` + `pause` + `withdrawPrincipalToPortfolio`) rescues all 5 AVAX
+        //      into PortfolioMain (`idle = 13 AVAX`), allowing a 13 AVAX withdrawal to settle 100% from idle!
+        await ethers.provider.send("hardhat_setBalance", [mockQiAvax.address, Utils.toWei("5").toHexString()]);
+        await portfolioMain.setYieldStakeBps(AVAX, 0);
+        await avalancheYieldAdapter.pause();
+        await avalancheYieldAdapter.withdrawPrincipalToPortfolio(ethers.constants.AddressZero);
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("75"));
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(Utils.toWei("13"));
+
+        await portfolioMain.processXFerPayload({
+            ...withdraw25,
+            nonce: 5,
+            quantity: Utils.toWei("13"),
+        });
+        expect(await ethers.provider.getBalance(portfolioMain.address)).to.equal(0);
+        await avalancheYieldAdapter.unpause();
+        debugLog("17.5 Verified admin partial liquidity rescue + idle payout while adapter paused");
     });
 
     it("Should revert with AirdropRequiresPositivePayout when GASAIRDROP is set and dust tolerance reduces payout to zero", async () => {
@@ -1028,46 +1107,53 @@ describe("Portfolio Main", () => {
         await usdc.mint(owner.address, 30);
         await usdc.connect(owner).approve(portfolioMain.address, 30);
 
+        const usdcDustCtx: AuditAssetContext = {
+            suite: "TestPortfolioMain :: PM Test 20",
+            portfolioMain,
+            portfolioSub,
+            yieldAdapter: avalancheYieldAdapter,
+            hostSymbol: USDC,
+            underlyingAddress: usdc.address,
+            decimals: 6,
+            trader: trader1.address,
+        };
+
         // (a) Partial fee coverage: 0 < fees (4) < dust (10) -> clears bridgeFeeCollected[USDC] to 0 and pays 4 raw units!
-        await portfolioMain.fundBridgeFeeBuffer(USDC, 4);
+        await auditStep("20.3a-1 Admin fundBridgeFeeBuffer(USDC, 4 raw)", usdcDustCtx, async () =>
+            portfolioMain.fundBridgeFeeBuffer(USDC, 4)
+        );
         await portfolioMain.grantRole(await portfolioMain.PORTFOLIO_BRIDGE_ROLE(), owner.address);
 
         const traderUsdcBefore1 = await usdc.balanceOf(trader1.address);
-        await portfolioMain.processXFerPayload({
-            nonce: 201,
-            transaction: 0, // Tx.WITHDRAW
-            trader: Utils.addressToBytes32(trader1.address),
-            symbol: USDC,
-            quantity: BigNumber.from(10),
-            timestamp: BigNumber.from(await f.latestTime()),
-            customdata: Utils.emptyCustomData(),
-        });
-        debugLog(
-            "20.3a Partial fee dust cover (fees=4, dust=10) -> paid:",
-            (await usdc.balanceOf(trader1.address)).sub(traderUsdcBefore1).toString(),
-            "| remFees:",
-            (await portfolioMain.bridgeFeeCollected(USDC)).toString()
+        await auditStep("20.3a-2 Partial fee-buffer dust cover (fees=4 < dust=10 -> pays 4 raw)", usdcDustCtx, async () =>
+            portfolioMain.processXFerPayload({
+                nonce: 201,
+                transaction: 0, // Tx.WITHDRAW
+                trader: Utils.addressToBytes32(trader1.address),
+                symbol: USDC,
+                quantity: BigNumber.from(10),
+                timestamp: BigNumber.from(await f.latestTime()),
+                customdata: Utils.emptyCustomData(),
+            })
         );
         expect(await portfolioMain.bridgeFeeCollected(USDC)).to.equal(0);
         expect((await usdc.balanceOf(trader1.address)).sub(traderUsdcBefore1)).to.equal(4);
 
         // (b) Full fee coverage: fees (12) >= dust (10) -> deducts 10 from bridgeFeeCollected[USDC] (leaving 2) and pays full 10 raw units!
-        await portfolioMain.fundBridgeFeeBuffer(USDC, 12);
+        await auditStep("20.3b-1 Admin fundBridgeFeeBuffer(USDC, 12 raw)", usdcDustCtx, async () =>
+            portfolioMain.fundBridgeFeeBuffer(USDC, 12)
+        );
         const traderUsdcBefore2 = await usdc.balanceOf(trader1.address);
-        await portfolioMain.processXFerPayload({
-            nonce: 202,
-            transaction: 0, // Tx.WITHDRAW
-            trader: Utils.addressToBytes32(trader1.address),
-            symbol: USDC,
-            quantity: BigNumber.from(10),
-            timestamp: BigNumber.from(await f.latestTime()),
-            customdata: Utils.emptyCustomData(),
-        });
-        debugLog(
-            "20.3b Full fee dust cover (fees=12, dust=10) -> paid:",
-            (await usdc.balanceOf(trader1.address)).sub(traderUsdcBefore2).toString(),
-            "| remFees:",
-            (await portfolioMain.bridgeFeeCollected(USDC)).toString()
+        await auditStep("20.3b-2 Full fee-buffer dust cover (fees=12 >= dust=10 -> pays 10 raw, remFees=2)", usdcDustCtx, async () =>
+            portfolioMain.processXFerPayload({
+                nonce: 202,
+                transaction: 0, // Tx.WITHDRAW
+                trader: Utils.addressToBytes32(trader1.address),
+                symbol: USDC,
+                quantity: BigNumber.from(10),
+                timestamp: BigNumber.from(await f.latestTime()),
+                customdata: Utils.emptyCustomData(),
+            })
         );
         expect(await portfolioMain.bridgeFeeCollected(USDC)).to.equal(2);
         expect((await usdc.balanceOf(trader1.address)).sub(traderUsdcBefore2)).to.equal(10);

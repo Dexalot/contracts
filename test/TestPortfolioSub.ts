@@ -1646,4 +1646,108 @@ it("Can't remove native ALOT from subnet ", async function () {
             .to.be.revertedWithCustomError(portfolioSub, "TokenNotSupported");
     });
 
+    describe("Branch Coverage — Else & Guard Paths", () => {
+        it("Covers _autoGas else branches: empty GasStation & insufficient swap token balance", async () => {
+            const { other2 } = await f.getAccounts();
+
+            // Register USDT with usedForGasSwap = true (gasSwapRatio = 5 => amountToSwap = 0.5 USDT for 0.1 ALOT)
+            await f.addToken(portfolioMain, portfolioSub, usdt, 5, 0, true);
+            await portfolioSub.grantRole(await portfolioSub.EXECUTOR_ROLE(), owner.address);
+
+            // 1) Branch: `amountToSwap <= traderAssets[_symbol].available` == FALSE
+            // GasStation has 100 ALOT, amountToSwap = 0.5 USDT, but other2 has only 0.1 USDT (< 0.5 USDT) in portfolio
+            await usdt.mint(trader1.address, Utils.parseUnits("10", token_decimals));
+            await f.depositToken(portfolioMain, trader1, usdt, token_decimals, USDT, "10", 0);
+            // Pre-fund other2 wallet so transferToken doesn't autoGas, send 0.1 USDT, then zero wallet
+            await f.setHardhatBalance(other2, Utils.toWei("1"));
+            await portfolioSub.connect(trader1).transferToken(other2.address, USDT, Utils.parseUnits("0.1", token_decimals));
+            await f.setHardhatBalance(other2, BigNumber.from(0));
+
+            const gsBalBefore = await ethers.provider.getBalance(gasStation.address);
+            await portfolioSub.autoGas(other2.address, USDT);
+            // Skipped swap because 0.5 USDT > 0.1 USDT available
+            expect(await ethers.provider.getBalance(other2.address)).to.equal(0);
+            expect(await ethers.provider.getBalance(gasStation.address)).to.equal(gsBalBefore);
+
+            // 2) Branch: `address(gasStation).balance >= gasAmount` == FALSE
+            // Drain GasStation native balance to 0, then call autoGas
+            await ethers.provider.send("hardhat_setBalance", [gasStation.address, "0x0"]);
+            await portfolioSub.autoGas(other2.address, USDT);
+            expect(await ethers.provider.getBalance(other2.address)).to.equal(0);
+
+            // Restore GasStation balance
+            await ethers.provider.send("hardhat_setBalance", [gasStation.address, gsBalBefore.toHexString()]);
+        });
+
+        it("Covers getBalances multi-page pagination (: pageSize and exact multiple of 50)", async () => {
+            // Currently 2 tokens exist (ALOT, AVAX). Add 48 virtual tokens => 50 total (exact multiple of pageSize=50)
+            for (let i = 1; i <= 48; i++) {
+                const sym = `TK${i}`;
+                const fakeAddr = ethers.utils.hexZeroPad(ethers.utils.hexlify(1000 + i), 20);
+                await f.addTokenToPortfolioSub(portfolioSub, sym, sym, fakeAddr, 18, srcChainListOrgId, 0.5);
+            }
+            expect((await portfolioSub.getTokenList()).length).to.equal(50);
+
+            // With 50 tokens and _pageNo = 1: maxPageNo = 1, nbrOfTokens % 50 == 0 => hits `: pageSize` (50) branch
+            let res = await portfolioSub.getBalances(trader1.address, 1);
+            expect(res.symbols.length).to.equal(50);
+
+            // Add 51st token => maxPageNo = 2:
+            //   - _pageNo = 1: _pageNo != maxPageNo => hits `: pageSize` (50)
+            //   - _pageNo = 2: _pageNo == maxPageNo && 51 % 50 != 0 => hits `nbrOfTokens % pageSize` (1)
+            const fake51 = ethers.utils.hexZeroPad(ethers.utils.hexlify(2000), 20);
+            await f.addTokenToPortfolioSub(portfolioSub, "TK51", "TK51", fake51, 18, srcChainListOrgId, 0.5);
+            expect((await portfolioSub.getTokenList()).length).to.equal(51);
+
+            res = await portfolioSub.getBalances(trader1.address, 1);
+            expect(res.symbols.length).to.equal(50);
+
+            res = await portfolioSub.getBalances(trader1.address, 2);
+            expect(res.symbols.length).to.equal(1);
+        });
+
+        it("Covers whenNotPaused on 7-arg withdrawToken and bulkTransferTokens", async () => {
+            const { cChain } = f.getChains();
+            await portfolioSub.pause();
+
+            // 7-arg withdrawToken(address,bytes32,bytes32,uint256,uint8,uint32,bytes1) whenPaused
+            await expect(
+                portfolioSub
+                    .connect(trader1)
+                    ["withdrawToken(address,bytes32,bytes32,uint256,uint8,uint32,bytes1)"](
+                        trader1.address,
+                        Utils.addressToBytes32(trader1.address),
+                        AVAX,
+                        Utils.toWei("1"),
+                        0,
+                        cChain.chainListOrgId,
+                        "0x00"
+                    )
+            ).to.be.revertedWith("Pausable: paused");
+
+            // bulkTransferTokens whenPaused
+            await expect(
+                portfolioSub.connect(trader1).bulkTransferTokens(trader1.address, trader2.address, [AVAX], [1])
+            ).to.be.revertedWith("Pausable: paused");
+        });
+
+        it("Covers depositNative NativeTransferFailed branch when address(0) rejects value", async () => {
+            // Temporarily inject reverting runtime bytecode (PUSH1 0x00 PUSH1 0x00 REVERT) at address(0)
+            await ethers.provider.send("hardhat_setCode", [
+                ethers.constants.AddressZero,
+                "0x60006000fd",
+            ]);
+            try {
+                await expect(
+                    portfolioSub.connect(trader1).depositNative(trader1.address, 0, {
+                        value: Utils.toWei("1"),
+                    })
+                ).to.be.revertedWithCustomError(portfolioSub, "NativeTransferFailed");
+            } finally {
+                // Always clear code at address(0) immediately
+                await ethers.provider.send("hardhat_setCode", [ethers.constants.AddressZero, "0x"]);
+            }
+        });
+    });
+
 });

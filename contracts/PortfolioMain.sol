@@ -22,11 +22,15 @@ import "./interfaces/IYieldAdapter.sol";
  *      is configured:
  *      - User deposits remain idle in `PortfolioMain` (zero lending-protocol gas or revert surface on deposit)
  *        until `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE` rebalances toward `yieldStakeBps`.
- *      - User withdrawals pay directly from idle user reserves when the lending market is healthy and
- *        `_quantity <= idle`, pull `shortfall` when `_quantity > idle`, and enforce pro-rata redemption
- *        (`(_quantity * staked) / (idle + staked)`) when the lending market is impaired (`poolLiquidity < staked`)
- *        so early withdrawers cannot drain the idle buffer while keeping `bridgeFeeCollected` isolated and
- *        redeemable only by `DEFAULT_ADMIN_ROLE`.
+ *      - DESIGN CHOICE (FIFO Idle-First Withdrawal Waterfall): User withdrawals consume idle user reserves
+ *        first (`_quantity <= idle` settles directly from `PortfolioMain` with zero external lending-pool
+ *        calls, zero `try/catch` gas cushions, and zero low-gas or flash-loan timing vectors) and invoke
+ *        `yieldAdapter.onWithdraw` strictly for any mandatory `shortfall = _quantity - idle` while keeping
+ *        `bridgeFeeCollected` isolated and redeemable only by `DEFAULT_ADMIN_ROLE`. During external lending
+ *        market illiquidity (`poolLiquidity < staked`), early withdrawals `<= idle` intentionally consume
+ *        the hot idle buffer while idle replenishment and emergency liquidity rescues are handled
+ *        asynchronously by `KEEPER_ROLE` (`rebalanceYield`) and `DEFAULT_ADMIN_ROLE` (`setYieldStakeBps(0)`,
+ *        `withdrawPrincipalToPortfolio`), bounded on L1 by `DelayedTransfers` and `AuctionMode`.
  *      `ExchangeMain` requires `DEFAULT_ADMIN_ROLE` on `PortfolioMain` to manage token and parameter updates.
  */
 
@@ -370,72 +374,59 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
 
     /**
      * @notice Ensures `PortfolioMain` holds sufficient user liquidity for an outgoing withdrawal
-     * @dev Excludes `bridgeFeeCollected[_symbol]` from idle user liquidity:
-     *      - Healthy market fast path (`_quantity <= idle` and `poolLiquidity >= staked`): pays directly
-     *        from idle reserves with zero external lending-pool redemptions.
-     *      - Shortfall / impaired-market pro-rata path: computes `shortfall = _quantity > idle ? _quantity - idle : 0`.
-     *        When the lending market is impaired (`poolLiquidity < staked`), enforces at least
-     *        `proRata = (_quantity * staked) / (idle + staked)` (capped at `staked`) so early withdrawers
-     *        cannot drain healthy idle reserves at the expense of subsequent withdrawers.
-     *      - Attempts `onWithdraw(tokenAddr, toRedeem)` bounded at `gasleft() / 2`; if that reverts (e.g., partial
-     *        or full pool freeze), emits {YieldWithdrawFailed} and falls back to mandatory `shortfall` (`0 < shortfall < toRedeem`)
-     *        so withdrawals never stall while sufficient liquidity exists.
-     *      - Reconciles the actual `withdrawn` amount returned by `yieldAdapter.onWithdraw` (and handles any
-     *        post-unwind shortfall even when `yieldAdapter` is unset): reverts with `YieldWithdrawalShortfall`
-     *        if `shortfall - withdrawn` exceeds `UtilsLibrary.maxRoundingDust(decimals)`. Within tolerance,
-     *        covers the rounding dust from `bridgeFeeCollected[_symbol]` first (pre-seedable via
-     *        `fundBridgeFeeBuffer`) so users receive 100% payout, deducting only any uncovered remainder
-     *        from `actualQuantity`.
+     * @dev DESIGN CHOICE — Strict FIFO Idle-First Waterfall (No Synchronous Impaired-Pool Pro-Rata):
+     *      Excludes `bridgeFeeCollected[_symbol]` from idle user liquidity and settles withdrawals strictly
+     *      from `idle` first, calling `yieldAdapter.onWithdraw` only for mandatory `shortfall = _quantity - idle`:
+     *      - Idle fast path (`_quantity <= idle`): returns immediately with zero external calls, zero
+     *        `yieldAdapter` SLOADs, and zero exposure to external lending-pool reverts, spot-liquidity
+     *        flash-loan manipulation, or permissionless relayer gas-starvation vectors.
+     *      - Mandatory shortfall path (`_quantity > idle`): calls `yieldAdapter.onWithdraw(tokenAddr, shortfall)`
+     *        directly with full available gas (no `try/catch` or `reserveGas` heuristics). If relayer gas is
+     *        under-provisioned or external pool cash is temporarily below `shortfall`, the transaction reverts
+     *        cleanly so the cross-chain withdrawal message remains unconsumed on the bridge for retry once
+     *        liquidity is restored.
+     *      - Operational impairment management: As a 1:1 custody vault (not a floating-NAV share vault),
+     *        allowing `_quantity <= idle` withdrawals to consume the hot buffer during external pool
+     *        utilization spikes is an intentional trade-off for deterministic cross-chain liveness and
+     *        simplicity. Buffer replenishment and shared-pool liquidity rescues are executed asynchronously
+     *        in dedicated host-chain transactions via `KEEPER_ROLE` (`rebalanceYield`) and `DEFAULT_ADMIN_ROLE`
+     *        (`setYieldStakeBps(0)`, `pause`, `withdrawPrincipalToPortfolio`), paired with Dexalot L1
+     *        `DelayedTransfers` thresholds/volume caps and `AuctionMode`.
+     *      - Rounding-dust reconciliation: reverts with `YieldWithdrawalShortfall` if `shortfall - withdrawn`
+     *        exceeds `UtilsLibrary.maxRoundingDust(decimals)`. Within tolerance, covers the rounding dust from
+     *        `bridgeFeeCollected[_symbol]` first (pre-seedable via `fundBridgeFeeBuffer`) so users receive
+     *        100% payout, deducting only any uncovered remainder from `actualQuantity`.
      * @param _symbol Symbol of the token being withdrawn
      * @param _quantity Requested withdrawal amount
      * @return actualQuantity Effective payout amount after accounting for any uncovered rounding dust
      */
     function _ensureLiquidity(bytes32 _symbol, uint256 _quantity) private returns (uint256 actualQuantity) {
         actualQuantity = _quantity;
-        bool isNative = (_symbol == native);
-        address tokenAddr = isNative ? address(0) : address(tokenMap[_symbol]);
+        address tokenAddr = _symbol == native ? address(0) : address(tokenMap[_symbol]);
 
-        uint256 bal = UtilsLibrary.getBalance(tokenAddr, address(this));
         uint256 fees = bridgeFeeCollected[_symbol];
+        uint256 bal = UtilsLibrary.getBalance(tokenAddr, address(this));
         uint256 idle = bal > fees ? bal - fees : 0;
 
-        uint256 shortfall = _quantity > idle ? _quantity - idle : 0;
-        uint256 toRedeem = shortfall;
-        uint256 withdrawn;
-
-        if (address(yieldAdapter) != address(0)) {
-            uint256 staked = yieldAdapter.principalStaked(tokenAddr);
-            if (staked > 0) {
-                uint256 poolLiq;
-                try yieldAdapter.getAvailableLiquidity(tokenAddr) returns (uint256 liq) {
-                    poolLiq = liq;
-                } catch {}
-
-                if (poolLiq < staked) {
-                    uint256 totalFunds = idle + staked;
-                    uint256 proRata = _quantity >= totalFunds ? staked : (_quantity * staked) / totalFunds;
-                    if (proRata > toRedeem) {
-                        toRedeem = proRata;
-                    }
-                }
-            }
-
-            if (toRedeem > 0) {
-                try yieldAdapter.onWithdraw{gas: gasleft() / 2}(tokenAddr, toRedeem) returns (uint256 w) {
-                    withdrawn = w;
-                } catch {
-                    emit YieldWithdrawFailed(_symbol, tokenAddr, toRedeem);
-                    if (shortfall > 0 && shortfall < toRedeem) {
-                        try yieldAdapter.onWithdraw{gas: gasleft() / 2}(tokenAddr, shortfall) returns (uint256 w2) {
-                            withdrawn = w2;
-                        } catch {
-                            emit YieldWithdrawFailed(_symbol, tokenAddr, shortfall);
-                        }
-                    }
-                }
-            }
+        if (_quantity <= idle) {
+            return actualQuantity;
         }
 
+        uint256 shortfall = _quantity - idle;
+        IYieldAdapter adapter = yieldAdapter;
+        // DESIGN CHOICE: Always redeem mandatory `shortfall` from `yieldAdapter` whenever `principalStaked > 0`
+        // rather than short-circuiting `shortfall <= maxDust` into `bridgeFeeCollected` before calling `onWithdraw`.
+        // Short-circuiting before `onWithdraw` would spend protocol bridge fees on healthy pools and leave
+        // `principalStaked` permanently out of sync with L1 balances. `bridgeFeeCollected` dust coverage below
+        // is strictly reserved for post-redemption lending-pool rounding deficits (or post-unwind dust when
+        // `principalStaked == 0`); if an external pool is temporarily paused, the withdrawal reverts cleanly for retry.
+        uint256 withdrawn = (address(adapter) != address(0) && adapter.principalStaked(tokenAddr) > 0)
+            ? adapter.onWithdraw(tokenAddr, shortfall)
+            : 0;
+
+        // Intentionally allows `bridgeFeeCollected` to cover dust <= maxDust even when `withdrawn == 0`
+        // so terminal dust withdrawals can always settle. Repeated micro-withdrawal siphoning is
+        // economically infeasible because bridge fees and gas costs vastly exceed `maxDust` per tx.
         if (shortfall > withdrawn) {
             uint256 dust = shortfall - withdrawn;
             uint256 maxDust = UtilsLibrary.maxRoundingDust(tokenDetailsMap[_symbol].decimals);

@@ -48,7 +48,7 @@ library AaveV4Logic {
     function getAvailableLiquidity(address _spoke, uint256 _reserveId) internal view returns (uint256) {
         IAaveV4Spoke.Reserve memory res = IAaveV4Spoke(_spoke).getReserve(_reserveId);
         if ((res.flags & PAUSED_MASK) != 0 || address(res.hub) == address(0)) return 0;
-        return res.hub.getLiquidity(res.assetId);
+        return res.hub.getAssetLiquidity(res.assetId);
     }
     /**
      * @notice Validates that `(_spoke, _reserveId)` matches `_expectedUnderlying` and is neither paused nor frozen
@@ -143,7 +143,11 @@ library AaveV4Logic {
         try spoke.withdraw(_reserveId, _amount, address(this)) returns (uint256, uint256 w) {
             withdrawn = w;
         } catch (bytes memory reason) {
-            if (_allowMaxFallback && available <= _principalStaked + 1) {
+            if (
+                _allowMaxFallback &&
+                available <= _principalStaked + 1 &&
+                getAvailableLiquidity(_spoke, _reserveId) >= available
+            ) {
                 (, withdrawn) = spoke.withdraw(_reserveId, type(uint256).max, address(this));
             } else {
                 assembly {

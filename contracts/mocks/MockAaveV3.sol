@@ -27,11 +27,22 @@ contract MockAToken is MockToken {
 contract MockAaveV3Pool is IAaveV3Pool {
     using SafeERC20 for IERC20;
 
+    uint256 private constant PAUSED_MASK = 1 << 60;
+
     mapping(address => address) public reserveATokens;
     mapping(address => uint256) public burnExtraOnWithdraw;
+    mapping(address => uint256) public reserveConfigData;
 
     function setBurnExtraOnWithdraw(address asset, uint256 extra) external {
         burnExtraOnWithdraw[asset] = extra;
+    }
+
+    function setReservePaused(address asset, bool paused) external {
+        if (paused) {
+            reserveConfigData[asset] |= PAUSED_MASK;
+        } else {
+            reserveConfigData[asset] &= ~PAUSED_MASK;
+        }
     }
 
     function initReserve(
@@ -47,7 +58,12 @@ contract MockAaveV3Pool is IAaveV3Pool {
     }
 
     function getReserveData(address asset) external view override returns (ReserveData memory data) {
+        data.configuration.data = reserveConfigData[asset];
         data.aTokenAddress = reserveATokens[asset];
+    }
+
+    function getConfiguration(address asset) external view override returns (ReserveConfigurationMap memory cfg) {
+        cfg.data = reserveConfigData[asset];
     }
 
     function supply(address asset, uint256 amount, address onBehalfOf, uint16) external override {

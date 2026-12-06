@@ -88,6 +88,9 @@ contract AaveV4Adapter is BaseYieldAdapter {
     /**
      * @notice Updates the default Aave V4 Spoke contract address
      * @dev Only callable by `DEFAULT_ADMIN_ROLE`. Reverts on `address(0)`.
+     *      OPERATIONAL NOTE: Updating `defaultSpoke` does NOT alter already-configured `tokenMarkets[token]`
+     *      entries, which store their explicit `spoke` address. To migrate an existing token to the new
+     *      `defaultSpoke`, first `harvestYield`, unwind `principalStaked` to `0`, and then call `setSupportedToken(token, true)`.
      * @param _defaultSpoke New default Spoke contract address
      */
     function setDefaultSpoke(address _defaultSpoke) external onlyRole(DEFAULT_ADMIN_ROLE) {
@@ -98,10 +101,14 @@ contract AaveV4Adapter is BaseYieldAdapter {
     /**
      * @notice Enables or disables Aave V4 staking support for `_underlyingToken` on a specific `(spoke, reserveId)`
      * @dev Only callable by `DEFAULT_ADMIN_ROLE`.
-     *      Operational sequence when disabling or migrating a market: always run `harvestYield` before
-     *      `withdrawPrincipalToPortfolio` -> disabling/changing the market so accrued yield is not
-     *      stranded in an old/frozen Aave V4 reserve. Intentionally gates only on `principalStaked == 0`
-     *      so external donations or impaired markets cannot block admin unwinds.
+     *      OPERATIONAL RUNBOOK — Disabling or Migrating an Aave V4 Market:
+     *      1. Set `PortfolioMain.setYieldStakeBps(symbol, 0)` so idle funds are not re-staked.
+     *      2. Unwind principal via `withdrawPrincipalToPortfolio(_underlyingToken)` and call `harvestYield(symbol)`
+     *         BEFORE disabling or re-pointing `(spoke, reserveId)`—because Aave V4 positions are non-tokenized
+     *         inside the Spoke, deleting or re-pointing `tokenMarkets[_underlyingToken]` zeroes `getTotalUnderlying`
+     *         for the old reserve and strands any unharvested yield unless re-pointed back.
+     *      Intentionally gates only on `principalStaked == 0` so external donations or impaired markets cannot
+     *      block admin unwinds.
      * @param _underlyingToken Underlying ERC-20 address
      * @param _spoke Aave V4 Spoke contract address (`address(0)` defaults to `defaultSpoke` when enabling)
      * @param _reserveId Reserve ID within `_spoke`
@@ -141,10 +148,14 @@ contract AaveV4Adapter is BaseYieldAdapter {
     /**
      * @notice Convenience helper to enable/disable `_underlyingToken` on `defaultSpoke` by looking up its `reserveId`
      * @dev Only callable by `DEFAULT_ADMIN_ROLE`.
-     *      Operational sequence when disabling or migrating a market: always run `harvestYield` before
-     *      `withdrawPrincipalToPortfolio` -> disabling/changing the market so accrued yield is not
-     *      stranded in an old/frozen Aave V4 reserve. Intentionally gates only on `principalStaked == 0`
-     *      so external donations or impaired markets cannot block admin unwinds.
+     *      OPERATIONAL RUNBOOK — Disabling or Migrating an Aave V4 Market:
+     *      1. Set `PortfolioMain.setYieldStakeBps(symbol, 0)` so idle funds are not re-staked.
+     *      2. Unwind principal via `withdrawPrincipalToPortfolio(_underlyingToken)` and call `harvestYield(symbol)`
+     *         BEFORE disabling or re-pointing `(spoke, reserveId)`—because Aave V4 positions are non-tokenized
+     *         inside the Spoke, deleting or re-pointing `tokenMarkets[_underlyingToken]` zeroes `getTotalUnderlying`
+     *         for the old reserve and strands any unharvested yield unless re-pointed back.
+     *      Intentionally gates only on `principalStaked == 0` so external donations or impaired markets cannot
+     *      block admin unwinds.
      * @param _underlyingToken Underlying ERC-20 address
      * @param _enabled True to enable, false to disable
      */

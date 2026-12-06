@@ -90,6 +90,9 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
     /// @notice Wrapped native AVAX (`WAVAX`) contract used only when native `AVAX` (`address(0)`) is routed to `Venue.AAVE_V4`
     IWAVAX public wavax;
 
+    /// @notice Active BENQI `qiToken` markets tracked for targeted liquidity-mining reward claims
+    address[] public supportedQiTokens;
+
     /// @notice Emitted when a token's yield venue, target contract, or Aave V4 reserveId is updated or disabled
     event TokenRouteUpdated(
         address indexed underlyingToken,
@@ -203,6 +206,11 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
     /**
      * @notice Updates the `WAVAX` contract address used when native `AVAX` (`address(0)`) is routed to Aave V4
      * @dev Only callable by `DEFAULT_ADMIN_ROLE`.
+     *      OPERATIONAL RUNBOOK: NEVER clear (`address(0)`) or change `wavax` while native `AVAX` (`address(0)`)
+     *      is routed to `Venue.AAVE_V4` (`tokenRoutes[address(0)].venue == Venue.AAVE_V4`), especially when
+     *      `principalStaked[address(0)] > 0`—doing so causes `_withdrawAaveV4` / `onWithdraw` to revert because
+     *      `wavax` is required to redeem from the Spoke and unwrap back to native AVAX. Always unwind, harvest,
+     *      and `disableTokenRoute(address(0))` (or switch to `Venue.BENQI`) before modifying `wavax`.
      * @param _wavax Address of the WAVAX contract (`address(0)` if native AVAX will not use Aave V4)
      */
     function setWavax(address _wavax) external onlyRole(DEFAULT_ADMIN_ROLE) {
@@ -234,9 +242,13 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
 
         if (prev.venue == Venue.BENQI && prev.target != address(0) && prev.target != _qiToken) {
             isQiToken[prev.target] = false;
+            _removeSupportedQiToken(prev.target);
         }
 
-        isQiToken[_qiToken] = true;
+        if (!isQiToken[_qiToken]) {
+            supportedQiTokens.push(_qiToken);
+            isQiToken[_qiToken] = true;
+        }
         tokenRoutes[_underlyingToken] = RouteConfig({venue: Venue.BENQI, target: _qiToken, reserveId: 0});
 
         emit MarketUpdated(_underlyingToken, _qiToken);
@@ -280,6 +292,7 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
 
         if (prev.venue == Venue.BENQI && prev.target != address(0)) {
             isQiToken[prev.target] = false;
+            _removeSupportedQiToken(prev.target);
         }
 
         tokenRoutes[_underlyingToken] = RouteConfig({venue: Venue.AAVE_V4, target: targetSpoke, reserveId: _reserveId});
@@ -318,6 +331,7 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
 
         if (prev.venue == Venue.BENQI && prev.target != address(0)) {
             isQiToken[prev.target] = false;
+            _removeSupportedQiToken(prev.target);
         }
 
         tokenRoutes[_underlyingToken] = RouteConfig({venue: Venue.AAVE_V4, target: targetSpoke, reserveId: reserveId});
@@ -342,6 +356,7 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
             if (principalStaked[_underlyingToken] != 0) revert YieldErrors.InvalidMarketConfiguration();
             if (prev.venue == Venue.BENQI && prev.target != address(0)) {
                 isQiToken[prev.target] = false;
+                _removeSupportedQiToken(prev.target);
             }
             delete tokenRoutes[_underlyingToken];
         }
@@ -416,7 +431,7 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
         _recordPrincipalSupplied(_token, _amount, postUnderlying - preUnderlying);
     }
 
-    /**
+ /**
      * @notice Redeems up to `_amount` of `_token` from a BENQI `qiToken` / `qiAVAX` market and forwards to `_recipient`
      * @param _token Underlying ERC-20 address, or `address(0)` for native AVAX
      * @param _qiTokenAddr Target BENQI `qiToken` address
@@ -548,6 +563,10 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
      *         and sweeps them to `_recipient`
      * @dev Only callable by `DEFAULT_ADMIN_ROLE`. Rejects sweeping any actively routed underlying
      *      ERC-20 token or `qiToken` share contract as `_qiRewardToken`.
+     *      OPERATIONAL RUNBOOK: Call `claimAndSweepBenqiRewards` BEFORE disabling or switching a BENQI route
+     *      (`disableTokenRoute` / `setAaveV4Market` / `setAaveV4Token`) so `supportedQiTokens` still includes
+     *      the market for targeted gas-bounded `claimReward(..., supportedQiTokens)` calls rather than falling
+     *      back to Comptroller's global all-markets scan.
      * @param _qiRewardToken Address of the QI reward ERC-20 token (`address(0)` to sweep only native AVAX rewards)
      * @param _recipient Destination address receiving the claimed rewards
      */
@@ -563,8 +582,13 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
             revert YieldErrors.InvalidMarketConfiguration();
         }
 
-        try comp.claimReward(0, address(this)) {} catch {}
-        try comp.claimReward(1, address(this)) {} catch {}
+        if (supportedQiTokens.length > 0) {
+            try comp.claimReward(0, address(this), supportedQiTokens) {} catch {}
+            try comp.claimReward(1, address(this), supportedQiTokens) {} catch {}
+        } else {
+            try comp.claimReward(0, address(this)) {} catch {}
+            try comp.claimReward(1, address(this)) {} catch {}
+        }
 
         if (_qiRewardToken != address(0)) {
             uint256 qiBalance = _getBalance(_qiRewardToken);
@@ -578,6 +602,24 @@ contract AvalancheYieldAdapter is BaseYieldAdapter {
         if (avaxBalance > 0) {
             _sendNative(_recipient, avaxBalance);
             emit RewardsClaimedAndSwept(address(0), _recipient, avaxBalance);
+        }
+    }
+
+    /**
+     * @dev Swap-and-pop helper to remove a `qiToken` from `supportedQiTokens` when disabled or re-routed
+     * @param _qiToken Address of the `qiToken` to remove from `supportedQiTokens`
+     */
+    function _removeSupportedQiToken(address _qiToken) internal {
+        uint256 len = supportedQiTokens.length;
+        for (uint256 i = 0; i < len; ) {
+            if (supportedQiTokens[i] == _qiToken) {
+                supportedQiTokens[i] = supportedQiTokens[len - 1];
+                supportedQiTokens.pop();
+                break;
+            }
+            unchecked {
+                ++i;
+            }
         }
     }
 

@@ -9,15 +9,15 @@ import "./IAaveV4Hub.sol";
  */
 interface IAaveV4Spoke {
     /// @dev Matches canonical Aave V4 `ISpoke.Reserve` ABI layout (`ReserveFlags` is `uint8` bitmask:
-    ///      bit 0 = paused, bit 1 = frozen, bit 2 = borrowable, bit 3 = receiveSharesEnabled)
+    ///      bit 0 = paused, bit 1 = frozen, bit 2 = borrowable, bit 3 = liquidatable, bit 4 = receiveSharesEnabled)
     struct Reserve {
         address underlying;
         IAaveV4Hub hub;
         uint16 assetId;
         uint8 decimals;
+        uint24 dynamicConfigKey;
         uint24 collateralRisk;
         uint8 flags;
-        uint32 dynamicConfigKey;
     }
 
     /**

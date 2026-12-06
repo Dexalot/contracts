@@ -485,12 +485,19 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
         expect((await portfolioSub.getBalance(trader1.address, Utils.fromUtf8("USDT"))).total).to.equal(
             Utils.parseUnits(totalDeposits.toString(), token_decimals)
         );
+
+        // Keeper-Driven Vault Buffer: deposits stay idle until rebalanceYield is called
+        await avalancheYieldAdapter.rebalanceYield(Utils.fromUtf8("USDt"));
+        await aaveAdapter.rebalanceYield(Utils.fromUtf8("USDT"));
+
         debugLog(
-            "11.1 After 100 USDt (Avax) + 100 USDT (Arb) deposits -> benqiStaked:",
+            "11.1 After 100 USDt (Avax) + 100 USDT (Arb) deposits & keeper rebalance -> benqiStaked:",
             fmt(await avalancheYieldAdapter.principalStaked(USDtAvax.address), token_decimals),
             "| aaveStaked:",
             fmt(await aaveAdapter.principalStaked(USDTArb.address), token_decimals)
         );
+        expect(await avalancheYieldAdapter.principalStaked(USDtAvax.address)).to.equal(depositWei.mul(8000).div(10000));
+        expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(depositWei.mul(8000).div(10000));
 
         const symbol = Utils.fromUtf8("USDT");
         let symbolId = Utils.fromUtf8("USDt" + cChain.chainListOrgId);
@@ -513,8 +520,8 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
         await f.withdrawTokenToDst(portfolioSub, trader1, symbol, token_decimals, withdraw_amount, cChain.chainListOrgId);
         totalDeposits = totalDeposits - 50;
 
-        const remainingAvaxFunds = depositWei.sub(withdrawWei.add(cChainfee));
-        const expectedAvaxStaked = remainingAvaxFunds.mul(8000).div(10000);
+        // PortfolioSub bridges (withdrawWei - cChainfee) out of PortfolioMain; 20 idle is consumed first + shortfall pulled from adapter
+        const remainingAvaxFunds = depositWei.sub(withdrawWei.sub(cChainfee));
         debugLog(
             "11.2 After 50 USDt Avax withdraw (fee:",
             fmt(cChainfee, token_decimals),
@@ -526,8 +533,8 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
         expect((await portfolioSub.getBalance(trader1.address, symbol)).total).to.equal(
             Utils.parseUnits(totalDeposits.toString(), token_decimals)
         );
-        expect(await USDtAvax.balanceOf(portfolioAvax.address)).to.equal(remainingAvaxFunds.sub(expectedAvaxStaked));
-        expect(await avalancheYieldAdapter.principalStaked(USDtAvax.address)).to.equal(expectedAvaxStaked);
+        expect(await USDtAvax.balanceOf(portfolioAvax.address)).to.equal(0);
+        expect(await avalancheYieldAdapter.principalStaked(USDtAvax.address)).to.equal(remainingAvaxFunds);
 
         const arbFee = await portfolioSub.getBridgeFee(
             0,
@@ -541,8 +548,7 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
         await f.withdrawTokenToDst(portfolioSub, trader1, symbol, token_decimals, withdraw_amount, arbitrumChain.chainListOrgId);
         totalDeposits = totalDeposits - 50;
 
-        const remainingArbFunds = depositWei.sub(withdrawWei.add(arbFee));
-        const expectedArbStaked = remainingArbFunds.mul(8000).div(10000);
+        const remainingArbFunds = depositWei.sub(withdrawWei.sub(arbFee));
         debugLog(
             "11.3 After 50 USDT Arb withdraw (fee:",
             fmt(arbFee, token_decimals),
@@ -554,8 +560,8 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
         expect((await portfolioSub.getBalance(trader1.address, symbol)).total).to.equal(
             Utils.parseUnits(totalDeposits.toString(), token_decimals)
         );
-        expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(remainingArbFunds.sub(expectedArbStaked));
-        expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(expectedArbStaked);
+        expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(0);
+        expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(remainingArbFunds);
 
         symbolId = Utils.fromUtf8("USDt" + cChain.chainListOrgId);
         expect(await inventoryManager.get(symbol, symbolId)).to.be.equal(withdrawWei.add(cChainfee));

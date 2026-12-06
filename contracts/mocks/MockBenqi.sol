@@ -163,7 +163,11 @@ contract MockBenqiComptroller {
         rewardAccrued[rewardType][holder] = amount;
     }
 
-    function claimReward(uint8 rewardType, address holder) external {
+    function claimReward(uint8 rewardType, address holder, address[] calldata) external {
+        claimReward(rewardType, holder);
+    }
+
+    function claimReward(uint8 rewardType, address holder) public {
         require(!shouldRevert, "MockBenqiComptroller: claim reverted");
         uint256 amount = rewardAccrued[rewardType][holder];
         if (amount > 0) {

@@ -1,5 +1,41 @@
 /**
- * The test runner for Dexalot AaveAdapter integration with PortfolioMain (Arbitrum One — ERC-20 Only: WETH & ERC20s)
+ * Dexalot AaveAdapter (Aave V3 — Arbitrum One) Test Suite
+ *
+ * Tests AaveAdapter ERC-20 (WETH & USDT) staking, rebasing aToken yield harvesting, keeper
+ * rebalancing, FIFO idle-first shortfall redemptions, rewards claiming, and InventoryManager backing.
+ *
+ * ============================================================================
+ * HOW TO RUN & VALIDATE AUDIT TRACES + GLOBAL INVARIANTS
+ * ============================================================================
+ * 1. Standard run (global `afterEach` protocol invariants run silently on every test):
+ *      npx hardhat test ./test/TestAaveAdapter.ts
+ *
+ * 2. Full state-delta & invariant audit trace (prints per-step delta boxes + `afterEach`
+ *    summaries to stdout and writes `coverage/audit-trace.md` & `coverage/audit-trace.jsonl`):
+ *      AUDIT_TRACE=true npx hardhat test ./test/TestAaveAdapter.ts
+ *
+ * 3. Verbose debug logs (existing `debugLog` output + audit boxes):
+ *      TEST_DEBUG=true npx hardhat test ./test/TestAaveAdapter.ts
+ *
+ * 4. Non-strict diagnostic mode (logs invariant violations as warnings without failing tests):
+ *      AUDIT_TRACE=true AUDIT_STRICT=false npx hardhat test ./test/TestAaveAdapter.ts
+ *
+ * WHAT IS VALIDATED AUTOMATICALLY AFTER EVERY TEST (`registerGlobalInvariantHooks`):
+ *   - Solvency / Backing: `(pmUserIdle + principalStaked)` backs Subnet `tokenTotals` /
+ *     `InventoryManager` within `UtilsLibrary.maxRoundingDust(decimals)`, and
+ *     `principalStaked <= totalUnderlying + maxRoundingDust(decimals)`.
+ *   - Zero Stranded Adapter Balance: YieldAdapter holds `0` idle underlying & `0` WAVAX at rest.
+ *   - Allowance Hygiene: `PM -> Adapter` allowance is `0` when `yieldStakeBps == 0`, and
+ *     `Adapter -> LendingPool/Spoke/qiToken` allowance is `0` at rest.
+ *   - Share-Registry Sync: `supportedATokens[]` / `supportedQiTokens[]` have zero duplicates
+ *     and stay 1:1 synced with `isAToken` / `isQiToken`.
+ *
+ * HOW TO REVIEW RESULTS:
+ *   - Confirm every test prints `[Global Invariants :: PASS]` with no `INVARIANT_*` flags.
+ *   - Inspect `coverage/audit-trace.md` for step-by-step Before/After/Delta (Δ) tables,
+ *     decoded events (`PM.`, `PSub.`, `Adapter.`, `InvMgr.`), and any `NOTICE_SILENT_CATCH`
+ *     or `NOTICE_YIELD_WITHDRAW_FAILED_EVENT` notices.
+ * ============================================================================
  */
 
 import Utils from "./utils";
@@ -8,6 +44,7 @@ import { SignerWithAddress } from "@nomiclabs/hardhat-ethers/signers";
 
 import {
     AaveAdapter,
+    InventoryManager,
     MockAaveV3Pool,
     MockToken,
     MockWrappedToken,
@@ -15,13 +52,14 @@ import {
     PortfolioSub,
 } from "../typechain-types";
 import * as f from "./MakeTestSuite";
+import { auditStep, AuditAssetContext, markSyntheticDriftTest, registerGlobalInvariantHooks } from "./helpers/AuditTracer";
 
 import { expect } from "chai";
 import { ethers, upgrades } from "hardhat";
 import { BigNumber } from "ethers";
 
 const DEBUG = process.env.TEST_DEBUG === "true" || process.env.DEBUG === "1";
-// RUN : TEST_DEBUG=true npx hardhat test ./test/TestAveaAdapter.ts
+// RUN : AUDIT_TRACE=true npx hardhat test ./test/TestAaveAdapter.ts
 const debugLog = (...args: any[]) => {
     if (DEBUG) console.log(...args);
 };
@@ -30,6 +68,8 @@ const fmt = (v: BigNumber, dec = 18) => `${ethers.utils.formatUnits(v, dec)} (${
 describe("AaveAdapter", () => {
     let portfolioArb: PortfolioMain;
     let portfolioSub: PortfolioSub;
+    let inventoryManager: InventoryManager;
+    let arbChainListOrgId: number;
 
     let aaveAdapter: AaveAdapter;
     let mockAavePool: MockAaveV3Pool;
@@ -74,6 +114,8 @@ describe("AaveAdapter", () => {
         const portfolioContracts = await f.deployCompleteMultiChainPortfolio(true);
         portfolioArb = portfolioContracts.portfolioArb.portfolioMain;
         portfolioSub = portfolioContracts.portfolioSub;
+        inventoryManager = portfolioContracts.inventoryManager;
+        arbChainListOrgId = f.getChains().arbitrumChain.chainListOrgId;
 
         if (!portfolioContracts.portfolioArb.wrappedNative || !portfolioContracts.portfolioBase.wrappedNative
             || !portfolioContracts.portfolioArb.aaveAdapter || !portfolioContracts.portfolioArb.mockAavePool) {
@@ -103,6 +145,41 @@ describe("AaveAdapter", () => {
             8000
         );
         aUsdt = await ethers.getContractAt("MockToken", aUsdtAddr);
+    });
+
+    // Global afterEach invariant hook across all Arbitrum PortfolioMain tokens & AaveAdapter
+    registerGlobalInvariantHooks(() => ({
+        label: "ARB-AAVE-V3",
+        portfolioMain: portfolioArb,
+        inventoryManager,
+        yieldAdapter: aaveAdapter,
+        chainListOrgId: arbChainListOrgId,
+    }));
+
+    const wethCtx = (traderAddr = trader1.address): AuditAssetContext => ({
+        portfolioMain: portfolioArb,
+        portfolioSub,
+        inventoryManager,
+        yieldAdapter: aaveAdapter,
+        hostSymbol: WETH,
+        subSymbol: ETH,
+        symbolId: Utils.fromUtf8("WETH" + arbChainListOrgId),
+        underlyingAddress: weth.address,
+        decimals: 18,
+        trader: traderAddr,
+    });
+
+    const usdtCtx = (traderAddr = trader1.address): AuditAssetContext => ({
+        portfolioMain: portfolioArb,
+        portfolioSub,
+        inventoryManager,
+        yieldAdapter: aaveAdapter,
+        hostSymbol: USDT,
+        subSymbol: USDT,
+        symbolId: Utils.fromUtf8("USDT" + arbChainListOrgId),
+        underlyingAddress: USDTArb.address,
+        decimals: token_decimals,
+        trader: traderAddr,
     });
 
     it("Should enforce initialization, admin, role management, and pause guards", async () => {
@@ -225,8 +302,12 @@ describe("AaveAdapter", () => {
         await expect(aaveAdapter.setSupportedToken(unconfiguredToken.address, true))
             .to.be.revertedWithCustomError(aaveAdapter, "InvalidMarketConfiguration");
 
-        await f.depositNative(portfolioArb, trader1, "100");
-        await aaveAdapter.rebalanceYield(WETH);
+        await auditStep("2.0 Deposit 100 ETH -> idle WETH", wethCtx(), async () =>
+            f.depositNative(portfolioArb, trader1, "100")
+        );
+        await auditStep("2.1 Keeper rebalanceYield(WETH) at 8000 bps", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
+        );
         debugLog("2.1 Deposited & rebalanced 100 ETH -> staked:", fmt(await aaveAdapter.principalStaked(weth.address)));
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
         await expect(aaveAdapter.setSupportedToken(weth.address, false))
@@ -262,57 +343,39 @@ describe("AaveAdapter", () => {
         debugLog("\n=== [Aave Test 3] Keeper-Driven Vault Buffer Deposit, Rebalance & Shortfall Withdrawal ===");
         const { arbitrumChain } = f.getChains();
 
-        await f.depositNative(portfolioArb, trader1, "100");
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog(
-            "3.1 After 100 ETH deposit + rebalance (bps=8000) -> staked:",
-            fmt(await aaveAdapter.principalStaked(weth.address)),
-            "| idle:",
-            fmt(await weth.balanceOf(portfolioArb.address))
+        await auditStep("3.1a Deposit 100 ETH -> idle WETH", wethCtx(), async () =>
+            f.depositNative(portfolioArb, trader1, "100")
+        );
+        await auditStep("3.1b Keeper rebalanceYield(WETH) at 8000 bps", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
         );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("20"));
 
         await portfolioArb.setYieldStakeBps(WETH, 9000);
-        await f.depositNative(portfolioArb, trader1, "50");
-        debugLog(
-            "3.2a After 50 ETH deposit (before rebalance) -> staked:",
-            fmt(await aaveAdapter.principalStaked(weth.address)),
-            "| idle:",
-            fmt(await weth.balanceOf(portfolioArb.address))
+        await auditStep("3.2a Deposit 50 ETH (stays idle before rebalance)", wethCtx(), async () =>
+            f.depositNative(portfolioArb, trader1, "50")
         );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("70"));
 
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog(
-            "3.2b After keeper rebalanceYield (bps=9000, total=150) -> staked:",
-            fmt(await aaveAdapter.principalStaked(weth.address)),
-            "| idle:",
-            fmt(await weth.balanceOf(portfolioArb.address))
+        await auditStep("3.2b Keeper rebalanceYield(WETH) at 9000 bps", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
         );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("135"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("15"));
 
         // Withdraw 50 ETH (idle=15 -> shortfall=35 redeemed from Aave -> staked=100, idle=0)
         await portfolioArb.setYieldStakeBps(WETH, 2000);
-        await f.withdrawTokenToDst(portfolioSub, trader1, ETH, 18, "50", arbitrumChain.chainListOrgId);
-        debugLog(
-            "3.3a After 50 ETH shortfall withdraw -> staked:",
-            fmt(await aaveAdapter.principalStaked(weth.address)),
-            "| idle:",
-            fmt(await weth.balanceOf(portfolioArb.address))
+        await auditStep("3.3a Shortfall withdraw 50 ETH", wethCtx(), async () =>
+            f.withdrawTokenToDst(portfolioSub, trader1, ETH, 18, "50", arbitrumChain.chainListOrgId)
         );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("100"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(0);
 
         // Keeper rebalance restores 20% target (20 staked, 80 idle)
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog(
-            "3.3b After keeper rebalanceYield (bps=2000) -> staked:",
-            fmt(await aaveAdapter.principalStaked(weth.address)),
-            "| idle:",
-            fmt(await weth.balanceOf(portfolioArb.address))
+        await auditStep("3.3b Keeper rebalanceYield(WETH) unwind to 2000 bps", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
         );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("20"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("80"));
@@ -322,9 +385,12 @@ describe("AaveAdapter", () => {
         debugLog("\n=== [Aave Test 4] WETH Staking, Yield Harvest, Rebalance & Conditional Unwrap ===");
         const { arbitrumChain } = f.getChains();
 
-        await f.depositNative(portfolioArb, trader1, "100");
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog("4.0 Staked 80 WETH via rebalance -> idle:", fmt(await weth.balanceOf(portfolioArb.address)));
+        await auditStep("4.0a Deposit 100 ETH -> idle WETH", wethCtx(), async () =>
+            f.depositNative(portfolioArb, trader1, "100")
+        );
+        await auditStep("4.0b Keeper rebalanceYield(WETH) at 8000 bps", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
+        );
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("20"));
         expect(await ethers.provider.getBalance(portfolioArb.address)).to.equal(0);
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
@@ -342,10 +408,13 @@ describe("AaveAdapter", () => {
         expect(await aaveAdapter.callStatic.getAccruedYieldBySymbol(WETH)).to.equal(Utils.toWei("3"));
 
         const expectedHarvest = Utils.toWei("3").sub(1);
-        await expect(aaveAdapter.harvestYield(WETH))
-            .to.emit(aaveAdapter, "YieldHarvested")
-            .withArgs(WETH, weth.address, expectedHarvest, expectedHarvest);
-        debugLog("4.1 Harvested WETH yield -> bridgeFeeCollected:", fmt(await portfolioArb.bridgeFeeCollected(WETH)));
+        await auditStep("4.1 Harvest 3 WETH rebasing yield -> bridgeFeeCollected", wethCtx(), async () => {
+            const tx = await aaveAdapter.harvestYield(WETH);
+            await expect(tx)
+                .to.emit(aaveAdapter, "YieldHarvested")
+                .withArgs(WETH, weth.address, expectedHarvest, expectedHarvest);
+            return tx;
+        });
 
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
         expect(await aaveAdapter.totalYieldWithdrawn(weth.address)).to.equal(expectedHarvest);
@@ -353,45 +422,53 @@ describe("AaveAdapter", () => {
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("20").add(expectedHarvest));
 
         await portfolioArb.setYieldStakeBps(WETH, 9000);
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog("4.2 Rebalanced to 90% -> staked:", fmt(await aaveAdapter.principalStaked(weth.address)));
+        await auditStep("4.2 Rebalance WETH upward to 90% (reservedFees untouched)", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
+        );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("90"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("10").add(expectedHarvest));
 
         await portfolioArb.setYieldStakeBps(WETH, 5000);
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog("4.3 Rebalanced to 50% -> staked:", fmt(await aaveAdapter.principalStaked(weth.address)));
+        await auditStep("4.3 Rebalance WETH downward to 50%", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
+        );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("50"));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("50").add(expectedHarvest));
 
         await portfolioArb.setYieldStakeBps(WETH, 0);
-        await aaveAdapter.rebalanceYield(WETH);
-        debugLog("4.4 Rebalanced to 0% -> staked:", fmt(await aaveAdapter.principalStaked(weth.address)));
+        await auditStep("4.4 Rebalance WETH unwind to 0%", wethCtx(), async () =>
+            aaveAdapter.rebalanceYield(WETH)
+        );
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(0);
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("100").add(expectedHarvest));
 
         const wethBalBefore = await weth.balanceOf(trader1.address);
-        await f.withdrawTokenToDst(portfolioSub, trader1, ETH, 18, "50", arbitrumChain.chainListOrgId);
+        await auditStep("4.5a Withdraw 50 ETH as ERC-20 WETH", wethCtx(), async () =>
+            f.withdrawTokenToDst(portfolioSub, trader1, ETH, 18, "50", arbitrumChain.chainListOrgId)
+        );
         expect((await weth.balanceOf(trader1.address)).sub(wethBalBefore)).to.equal(Utils.toWei("50"));
 
         const ethBalBefore = await ethers.provider.getBalance(trader1.address);
-        const unwrapTx = await f.withdrawTokenToDst(
-            portfolioSub,
-            trader1,
-            ETH,
-            18,
-            "30",
-            arbitrumChain.chainListOrgId,
-            0,
-            "0x02"
+        const unwrapTx = await auditStep("4.5b Withdraw 30 ETH with Options.UNWRAP (0x02)", wethCtx(), async () =>
+            f.withdrawTokenToDst(
+                portfolioSub,
+                trader1,
+                ETH,
+                18,
+                "30",
+                arbitrumChain.chainListOrgId,
+                0,
+                "0x02"
+            )
         );
         const unwrapReceipt = await unwrapTx.wait();
         const unwrapGas = unwrapReceipt.gasUsed.mul(unwrapReceipt.effectiveGasPrice);
         const nativeReceived = (await ethers.provider.getBalance(trader1.address)).add(unwrapGas).sub(ethBalBefore);
-        debugLog("4.5 Unwrapped native ETH received:", fmt(nativeReceived));
         expect(nativeReceived).to.equal(Utils.toWei("30"));
 
-        await portfolioArb.collectBridgeFees([WETH]);
+        await auditStep("4.6 Collect harvested WETH bridge fees", wethCtx(), async () =>
+            portfolioArb.collectBridgeFees([WETH])
+        );
         expect(await portfolioArb.bridgeFeeCollected(WETH)).to.equal(0);
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(Utils.toWei("20"));
     });
@@ -401,13 +478,11 @@ describe("AaveAdapter", () => {
         const { arbitrumChain } = f.getChains();
 
         await USDTArb.mint(trader1.address, Utils.parseUnits("100", token_decimals));
-        await f.depositToken(portfolioArb, trader1, USDTArb, token_decimals, USDT, "100");
-        await aaveAdapter.rebalanceYield(USDT);
-        debugLog(
-            "5.1 After 100 USDT deposit & rebalance -> staked:",
-            fmt(await aaveAdapter.principalStaked(USDTArb.address), token_decimals),
-            "| idle:",
-            fmt(await USDTArb.balanceOf(portfolioArb.address), token_decimals)
+        await auditStep("5.1a Deposit 100 USDT (6d)", usdtCtx(), async () =>
+            f.depositToken(portfolioArb, trader1, USDTArb, token_decimals, USDT, "100")
+        );
+        await auditStep("5.1b Keeper rebalanceYield(USDT) at 8000 bps", usdtCtx(), async () =>
+            aaveAdapter.rebalanceYield(USDT)
         );
 
         expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(Utils.parseUnits("20", token_decimals));
@@ -420,25 +495,30 @@ describe("AaveAdapter", () => {
         await USDTArb.mint(aUsdt.address, yieldAccrued);
         await accrueAaveYield(aUsdt, aaveAdapter.address, yieldAccrued);
 
-        await aaveAdapter.harvestYield(USDT);
-        debugLog("5.2 Harvested USDT yield -> bridgeFeeCollected:", fmt(await portfolioArb.bridgeFeeCollected(USDT), token_decimals));
+        await auditStep("5.2 Harvest 6.5 USDT (6d) yield -> bridgeFeeCollected", usdtCtx(), async () =>
+            aaveAdapter.harvestYield(USDT)
+        );
 
         expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(Utils.parseUnits("80", token_decimals));
         expect(await aaveAdapter.totalYieldWithdrawn(USDTArb.address)).to.equal(expectedHarvest);
         expect(await portfolioArb.bridgeFeeCollected(USDT)).to.equal(expectedHarvest);
 
         await portfolioArb.setYieldStakeBps(USDT, 5000);
-        await aaveAdapter.rebalanceYield(USDT);
-        debugLog("5.3 Rebalanced USDT to 50% -> staked:", fmt(await aaveAdapter.principalStaked(USDTArb.address), token_decimals));
+        await auditStep("5.3 Rebalance USDT (6d) to 50%", usdtCtx(), async () =>
+            aaveAdapter.rebalanceYield(USDT)
+        );
         expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(Utils.parseUnits("50", token_decimals));
         expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(Utils.parseUnits("50", token_decimals).add(expectedHarvest));
 
-        await f.withdrawTokenToDst(portfolioSub, trader1, USDT, token_decimals, "100", arbitrumChain.chainListOrgId);
-        debugLog("5.4 After full 100 USDT withdraw -> staked:", fmt(await aaveAdapter.principalStaked(USDTArb.address), token_decimals));
+        await auditStep("5.4 Full 100 USDT (6d) user withdrawal", usdtCtx(), async () =>
+            f.withdrawTokenToDst(portfolioSub, trader1, USDT, token_decimals, "100", arbitrumChain.chainListOrgId)
+        );
         expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(0);
         expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(expectedHarvest);
 
-        await portfolioArb.collectBridgeFees([USDT]);
+        await auditStep("5.5 Collect harvested USDT (6d) bridge fees", usdtCtx(), async () =>
+            portfolioArb.collectBridgeFees([USDT])
+        );
         expect(await portfolioArb.bridgeFeeCollected(USDT)).to.equal(0);
         expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(0);
     });
@@ -509,9 +589,27 @@ describe("AaveAdapter", () => {
             .to.be.revertedWithCustomError(aaveAdapter, "NoYieldAvailable");
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(principalBeforeHarvest);
 
-        // 5. Full principal withdrawal when Aave ceil scaled-burn exceeds available by 1 wei (burnExtra = 1)
+        // 5a. False arm of `getAvailableLiquidity(_token) >= available` inside catch:
+        //     When pool cash < available while burnExtra=1 and available <= principal + 1, re-reverts without retrying type(uint256).max
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 1);
         const availBeforeUnwind = await aWeth.balanceOf(aaveAdapter.address);
+        const poolCashBefore = await weth.balanceOf(aWeth.address);
+        const drainAmt = poolCashBefore.sub(Utils.toWei("1"));
+        await ethers.provider.send("hardhat_impersonateAccount", [aWeth.address]);
+        const aWethSigner = await ethers.getSigner(aWeth.address);
+        await f.setHardhatBalance(aWethSigner, Utils.toWei("1"));
+        await weth.connect(aWethSigner).transfer(owner.address, drainAmt);
+        await f.setHardhatBalance(aWethSigner, BigNumber.from(0));
+        await ethers.provider.send("hardhat_stopImpersonatingAccount", [aWeth.address]);
+
+        await expect(
+            aaveAdapter.connect(portfolioSigner).onWithdraw(weth.address, availBeforeUnwind)
+        ).to.be.reverted;
+
+        // Restore pool cash for step 5b
+        await weth.connect(owner).transfer(aWeth.address, drainAmt);
+
+        // 5b. Full principal withdrawal when Aave ceil scaled-burn exceeds available by 1 wei (burnExtra = 1)
         await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
         debugLog(
             "6.5 After burnExtra=1 unwind -> principal:",
@@ -528,15 +626,16 @@ describe("AaveAdapter", () => {
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioArb.address]);
     });
 
-    it("Should pay healthy withdrawals from idle and enforce soft pro-rata with shortfall fallback on partial illiquidity", async () => {
-        debugLog("\n=== [Aave Test 7] Healthy Idle Fast-Path & Impaired Pro-Rata Shortfall Fallback ===");
+    it("Should pay <=idle withdrawals from idle, pull exact shortfall on partial illiquidity, and revert when shortfall exceeds pool cash", async () => {
+        markSyntheticDriftTest(); // Direct processXFerPayload bypasses Subnet/InventoryManager burn
+        debugLog("\n=== [Aave Test 7] FIFO Idle-First Fast-Path & Exact Shortfall Redemption Under Partial Illiquidity ===");
         const { arbitrumChain } = f.getChains();
 
         await f.depositNative(portfolioArb, trader1, "100");
         await aaveAdapter.rebalanceYield(WETH);
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
 
-        // Healthy market: withdrawals <= idle (0.5 ETH, 1 ETH) pay straight from idle even when bps=0
+        // Healthy market: withdrawals <= idle (1.5 ETH <= 20 idle) pay straight from idle even when bps=0
         await portfolioArb.setYieldStakeBps(WETH, 0);
         await f.withdrawTokenToDst(portfolioSub, trader1, ETH, 18, "1.5", arbitrumChain.chainListOrgId);
         debugLog("7.1 Healthy idle withdraw (1.5 ETH <= 20 idle) -> staked unchanged:", fmt(await aaveAdapter.principalStaked(weth.address)));
@@ -559,7 +658,7 @@ describe("AaveAdapter", () => {
         const withdrawQty = Utils.toWei("39.5");
         const shortfall = withdrawQty.sub(idleBefore); // 39.5 - 19.6 = 19.9 WETH
 
-        // Drain pool cash to shortfall + 1 WETH (20.9 WETH) < proRata (31.6 WETH)
+        // Drain pool cash to shortfall + 1 WETH (20.9 WETH)
         const poolCash = await weth.balanceOf(aWeth.address);
         const targetCash = shortfall.add(Utils.toWei("1"));
         expect(poolCash).to.be.gt(targetCash);
@@ -581,14 +680,12 @@ describe("AaveAdapter", () => {
             customdata: Utils.emptyCustomData(),
         };
 
-        const requiredProRata = withdrawQty.mul(stakedBefore).div(stakedBefore.add(idleBefore)); // 31.6 WETH
+        // FIFO idle-first consumes all 19.6 WETH idle + pulls exact 19.9 WETH shortfall from Aave (leaving 1.0 WETH pool cash)
         const traderWethBefore = await weth.balanceOf(trader1.address);
-        await expect(portfolioArb.processXFerPayload(withdrawXfer))
-            .to.emit(portfolioArb, "YieldWithdrawFailed")
-            .withArgs(WETH, weth.address, requiredProRata);
+        await portfolioArb.processXFerPayload(withdrawXfer);
 
         debugLog(
-            "7.3 After illiquid shortfall fallback (proRata=31.6 failed -> shortfall=19.9 succeeded) -> staked:",
+            "7.3 After FIFO shortfall withdraw (19.6 idle + 19.9 pool shortfall) -> staked:",
             fmt(await aaveAdapter.principalStaked(weth.address)),
             "| idle:",
             fmt(await weth.balanceOf(portfolioArb.address))
@@ -596,6 +693,15 @@ describe("AaveAdapter", () => {
         expect((await weth.balanceOf(trader1.address)).sub(traderWethBefore)).to.equal(withdrawQty);
         expect(await aaveAdapter.principalStaked(weth.address)).to.equal(stakedBefore.sub(shortfall));
         expect(await weth.balanceOf(portfolioArb.address)).to.equal(0);
+
+        // Attempting to withdraw 2 WETH when idle == 0 and remaining pool cash == 1 WETH reverts cleanly for bridge retry
+        await expect(
+            portfolioArb.processXFerPayload({
+                ...withdrawXfer,
+                nonce: 1,
+                quantity: Utils.toWei("2"),
+            })
+        ).to.be.reverted;
     });
 
     it("Should claim all rewards via claimAndSweepRewards, selectively claim via claimReward, sweep unsolicited tokens, and block detached adapter calls", async () => {
@@ -753,6 +859,7 @@ describe("AaveAdapter", () => {
     });
 
     it("Should cover remaining AaveAdapter setSupportedToken and _withdraw edge branches", async () => {
+        markSyntheticDriftTest(); // Zeroes aUsdt storage slot directly via hardhat_setStorageAt
         debugLog("\n=== [Aave Test 10] setSupportedToken & _withdraw Edge Branches ===");
         const unconfiguredToken = await f.deployMockToken("UNCFG", 18);
         const UNCFG = Utils.fromUtf8("UNCFG");

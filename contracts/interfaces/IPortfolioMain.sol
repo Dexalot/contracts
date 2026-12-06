@@ -58,7 +58,5 @@ interface IPortfolioMain {
      */
     function fundBridgeFeeBuffer(bytes32 _symbol, uint256 _amount) external payable;
 
-    event YieldWithdrawFailed(bytes32 indexed symbol, address indexed token, uint256 amount);
-
     event BridgeFeesCredited(bytes32 indexed symbol, address indexed from, uint256 amount);
 }

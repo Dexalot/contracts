@@ -19,7 +19,7 @@ import "../interfaces/IAaveRewardsController.sol";
  *      Canonical `PoolAddressesProvider` Reference Addresses:
  *      - Arbitrum One (42161): 0xa97684ead0e402dC232d5A977953DF7ECBaB3CDb
  *      - Base (8453):          0xe20fCBdBfFC4Dd138cE8b2E6FBb6CB49777ad64D
- *      - BNB Chain (56):       0xff75B6da14FfbbfdD356DAFcaBD004C5f30867d4
+ *      - BNB Chain (56):       0xff75B6da14FfbbfD355Daf7a2731456b3562Ba6D
  */
 
 // The code in this file is part of Dexalot project.
@@ -34,6 +34,9 @@ contract AaveAdapter is BaseYieldAdapter {
 
     /// @dev Identifier key used by Aave V3 PoolAddressesProvider for the RewardsController contract
     bytes32 private constant INCENTIVES_CONTROLLER_ID = keccak256("INCENTIVES_CONTROLLER");
+
+    /// @dev Canonical Aave V3 `ReserveConfiguration` bitmask for the reserve `paused` flag (bit 60)
+    uint256 private constant AAVE_V3_PAUSED_MASK = 1 << 60;
 
     /// @notice Aave V3 PoolAddressesProvider registry contract
     IPoolAddressesProvider public addressesProvider;
@@ -107,12 +110,14 @@ contract AaveAdapter is BaseYieldAdapter {
 
     /**
      * @notice Returns the unborrowed liquid cash currently held by the Aave V3 `aToken` reserve
+     * @dev Returns 0 if the reserve is unconfigured or paused on Aave V3
      * @param _token Underlying ERC-20 address
      * @return uint256 Available underlying cash in the Aave V3 reserve
      */
     function getAvailableLiquidity(address _token) public view override returns (uint256) {
         address aTokenAddr = tokenToAToken[_token];
         if (aTokenAddr == address(0)) return 0;
+        if ((aavePool.getConfiguration(_token).data & AAVE_V3_PAUSED_MASK) != 0) return 0;
         return _getBalance(_token, aTokenAddr);
     }
 
@@ -122,6 +127,16 @@ contract AaveAdapter is BaseYieldAdapter {
      *      Maintains `supportedATokens` so `claimAndSweepRewards` can claim incentives across all active reserves.
      *      Reverts if `_underlyingToken == address(0)` because native ETH is wrapped by `PortfolioMain`, or if
      *      disabling/replacing an active reserve that still has `principalStaked[_underlyingToken] != 0`.
+     *
+     *      OPERATIONAL RUNBOOK — Disabling or Replacing an Aave V3 Reserve:
+     *      1. Call `PortfolioMain.setYieldStakeBps(symbol, 0)` and unwind via `withdrawPrincipalToPortfolio(_underlyingToken)`.
+     *      2. Call `harvestYield(symbol)` BEFORE `setSupportedToken(_underlyingToken, false)` so residual rebasing
+     *         `aToken` interest is redeemed and credited to `bridgeFeeCollected` while `tokenToAToken` is still mapped.
+     *      3. Call `claimAndSweepRewards(recipient)` BEFORE `setSupportedToken(_underlyingToken, false)` because
+     *         disabling removes `existingAToken` from `supportedATokens[]` (any unclaimed incentives after removal
+     *         can still be recovered selectively via `claimReward([oldAToken], reward, type(uint256).max, recipient)`).
+     *      4. Warning: Once `isAToken[existingAToken]` is cleared to `false`, `sweepToken(existingAToken, ...)` is no
+     *         longer blocked—always harvest yield before disabling.
      * @param _underlyingToken Underlying ERC-20 address
      * @param _enabled True to enable the reserve, false to disable it
      */
@@ -273,7 +288,12 @@ contract AaveAdapter is BaseYieldAdapter {
             withdrawn = w;
         } catch (bytes memory reason) {
             // Only withdraw max if no unharvested yield exists above principal (safe against index > 2 RAY)
-            if (_recipient == portfolioMain && available <= principalStaked[_token] + 1) {
+            // and the pool actually has enough liquid cash (avoids a guaranteed-failing second call on illiquidity)
+            if (
+                _recipient == portfolioMain &&
+                available <= principalStaked[_token] + 1 &&
+                getAvailableLiquidity(_token) >= available
+            ) {
                 withdrawn = aavePool.withdraw(_token, type(uint256).max, _recipient);
             } else {
                 assembly {

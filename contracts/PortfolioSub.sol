@@ -1075,10 +1075,8 @@ contract PortfolioSub is Portfolio, IPortfolioSub {
                 ++i;
             }
         }
-
-        if (tokenList.contains(_subnetSymbol) && _subnetSymbol != native) {
-            delete tokenTotals[_subnetSymbol];
-        }
+        //PortfolioBridgeSub checks if it exists. No need to check again before deleting
+        delete tokenTotals[_subnetSymbol];
 
         _removeToken(_subnetSymbol, _srcChainId);
     }

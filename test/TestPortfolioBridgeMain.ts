@@ -536,5 +536,47 @@ describe("Portfolio Bridge Main", () => {
         const bridgeBalAfter = await ethers.provider.getBalance(portfolioBridgeMain.address);
         debugLog("[PBM Test 21.2] Bridge balance retained after GasAirdropFailed:", bridgeBalAfter.toString());
         expect(bridgeBalAfter).to.equal(bridgeBalBefore);
+
+        // 3. Tight relayer gas (< 60,000 remaining at _processGasAirdrop): withdrawal still settles to EOA,
+        // while GasAirdropFailed is emitted via the `gasleft() < 60000` guard (lines 714-715)
+        await portfolioBridgeMain.setGasAirdrop(0);
+        // Warm call + baseline gas measurement right up to line 710 (without airdrop execution)
+        await portfolioBridgeMain.processPayload(0, dexalotSubnet.chainListOrgId, encodeXFer(trader2.address, AVAX, 3));
+        const baseEst = await portfolioBridgeMain.estimateGas.processPayload(
+            0,
+            dexalotSubnet.chainListOrgId,
+            encodeXFer(trader2.address, AVAX, 4)
+        );
+
+        await portfolioBridgeMain.setGasAirdrop(airdropAmount);
+
+        let hitLowGasBranch = false;
+        let nonce = 10;
+        for (let extra = 2_000; extra <= 58_000; extra += 4_000) {
+            nonce++;
+            const t2Before = await ethers.provider.getBalance(trader2.address);
+            try {
+                const tx = await portfolioBridgeMain.processPayload(
+                    0,
+                    dexalotSubnet.chainListOrgId,
+                    encodeXFer(trader2.address, AVAX, nonce),
+                    { gasLimit: baseEst.add(extra) }
+                );
+                const rcpt = await tx.wait();
+                const failedEv = rcpt.events?.find((e: any) => e.event === "GasAirdropFailed");
+                if (failedEv) {
+                    expect(failedEv.args.recipient).to.equal(trader2.address);
+                    expect(failedEv.args.amount).to.equal(airdropAmount);
+                    // trader2 received the 1 AVAX withdrawal ONLY (0 airdrop)
+                    const t2After = await ethers.provider.getBalance(trader2.address);
+                    expect(t2After.sub(t2Before)).to.equal(Utils.toWei("1"));
+                    hitLowGasBranch = true;
+                    break;
+                }
+            } catch {
+                // Gas limit too tight to finish processXFerPayload + event under current VM/coverage instrumentation
+            }
+        }
+        expect(hitLowGasBranch, "Expected gasleft() < 60000 branch in _processGasAirdrop").to.be.true;
     });
 });
