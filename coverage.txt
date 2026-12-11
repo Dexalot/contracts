@@ -1,27 +1,28 @@
 ------------------------------------|----------|----------|----------|----------|----------------|
 File                                |  % Stmts | % Branch |  % Funcs |  % Lines | Uncovered Lines|
 ------------------------------------|----------|----------|----------|----------|----------------|
- contracts\                         |     87.1 |    83.43 |    89.35 |    87.16 |                |
+ contracts\                         |    84.75 |    81.67 |    87.39 |    84.81 |                |
   AlotBurner.sol                    |      100 |       75 |      100 |      100 |                |
   BannedAccounts.sol                |      100 |      100 |      100 |      100 |                |
   BuybackVault.sol                  |    72.72 |     37.5 |    66.66 |    72.72 | ... 169,205,207|
   DelayedTransfers.sol              |      100 |      100 |      100 |      100 |                |
-  DexalotRFQ.sol                    |        0 |        0 |        0 |        0 | ... 807,810,815|
-  DexalotRouter.sol                 |    56.66 |    44.82 |       75 |    58.62 | ... 144,201,207|
+  DexalotRFQ.sol                    |        0 |        0 |        0 |        0 | ... 828,831,836|
+  DexalotRouter.sol                 |    55.93 |    44.82 |       75 |    57.89 | ... 148,205,211|
   Exchange.sol                      |      100 |      100 |      100 |      100 |                |
   ExchangeMain.sol                  |      100 |      100 |      100 |      100 |                |
   ExchangeSub.sol                   |      100 |      100 |      100 |      100 |                |
   FeeCollector.sol                  |    87.34 |       48 |    78.94 |    87.34 | ... 382,466,488|
   GasStation.sol                    |      100 |    93.33 |      100 |      100 |                |
+  IntentExecutor.sol                |        0 |        0 |        0 |        0 | ... 166,168,179|
   InventoryManager.sol              |    98.36 |    97.91 |      100 |    98.36 |             165|
   MainnetRFQ.sol                    |    97.68 |    96.38 |    97.67 |    97.68 | 411,412,413,414|
   OrderBooks.sol                    |      100 |      100 |      100 |      100 |                |
-  Portfolio.sol                     |      100 |    93.47 |      100 |      100 |                |
-  PortfolioBridgeMain.sol           |      100 |    98.36 |      100 |      100 |                |
-  PortfolioBridgeSub.sol            |      100 |    96.25 |      100 |      100 |                |
+  Portfolio.sol                     |      100 |    97.72 |      100 |      100 |                |
+  PortfolioBridgeMain.sol           |      100 |    98.38 |      100 |      100 |                |
+  PortfolioBridgeSub.sol            |      100 |     97.5 |      100 |      100 |                |
   PortfolioMain.sol                 |      100 |      100 |      100 |      100 |                |
   PortfolioMinter.sol               |      100 |      100 |      100 |      100 |                |
-  PortfolioSub.sol                  |      100 |     90.8 |      100 |      100 |                |
+  PortfolioSub.sol                  |      100 |    95.97 |      100 |      100 |                |
   PortfolioSubHelper.sol            |      100 |      100 |      100 |      100 |                |
   TradePairs.sol                    |      100 |    94.28 |      100 |      100 |                |
  contracts\bridgeApps\              |      100 |      100 |      100 |      100 |                |
@@ -29,12 +30,10 @@ File                                |  % Stmts | % Branch |  % Funcs |  % Lines 
   ICMApp.sol                        |      100 |      100 |      100 |      100 |                |
   LzV2App.sol                       |      100 |      100 |      100 |      100 |                |
  contracts\interfaces\              |      100 |      100 |      100 |      100 |                |
-  IAaveRewardsController.sol        |      100 |      100 |      100 |      100 |                |
-  IAaveV3Pool.sol                   |      100 |      100 |      100 |      100 |                |
-  IAaveV4Hub.sol                    |      100 |      100 |      100 |      100 |                |
-  IAaveV4Spoke.sol                  |      100 |      100 |      100 |      100 |                |
+  IAaveV3Interfaces.sol             |      100 |      100 |      100 |      100 |                |
+  IAaveV4Interfaces.sol             |      100 |      100 |      100 |      100 |                |
   IBannedAccounts.sol               |      100 |      100 |      100 |      100 |                |
-  IBenqiComptroller.sol             |      100 |      100 |      100 |      100 |                |
+  IBenqiInterfaces.sol              |      100 |      100 |      100 |      100 |                |
   IBridgeAggregator.sol             |      100 |      100 |      100 |      100 |                |
   IBridgeProvider.sol               |      100 |      100 |      100 |      100 |                |
   IDelayedTransfers.sol             |      100 |      100 |      100 |      100 |                |
@@ -49,7 +48,6 @@ File                                |  % Stmts | % Branch |  % Funcs |  % Lines 
   IOmniVaultExecutorSub.sol         |      100 |      100 |      100 |      100 |                |
   IOmniVaultManager.sol             |      100 |      100 |      100 |      100 |                |
   IOmniVaultShare.sol               |      100 |      100 |      100 |      100 |                |
-  IPoolAddressesProvider.sol        |      100 |      100 |      100 |      100 |                |
   IPortfolio.sol                    |      100 |      100 |      100 |      100 |                |
   IPortfolioBridge.sol              |      100 |      100 |      100 |      100 |                |
   IPortfolioBridgeSub.sol           |      100 |      100 |      100 |      100 |                |
@@ -58,9 +56,11 @@ File                                |  % Stmts | % Branch |  % Funcs |  % Lines 
   IPortfolioSub.sol                 |      100 |      100 |      100 |      100 |                |
   IPortfolioSubHelper.sol           |      100 |      100 |      100 |      100 |                |
   ITradePairs.sol                   |      100 |      100 |      100 |      100 |                |
+  IUniswapXReactor.sol              |      100 |      100 |      100 |      100 |                |
   IWrappedToken.sol                 |      100 |      100 |      100 |      100 |                |
   IYieldAdapter.sol                 |      100 |      100 |      100 |      100 |                |
- contracts\library\                 |      100 |    98.79 |      100 |      100 |                |
+ contracts\library\                 |      100 |    98.98 |      100 |      100 |                |
+  AaveV3Logic.sol                   |      100 |      100 |      100 |      100 |                |
   AaveV4Logic.sol                   |      100 |      100 |      100 |      100 |                |
   Bytes32LinkedListLibrary.sol      |      100 |    92.85 |      100 |      100 |                |
   DexalotErrors.sol                 |      100 |      100 |      100 |      100 |                |
@@ -86,11 +86,10 @@ File                                |  % Stmts | % Branch |  % Funcs |  % Lines 
   InstOVWallet.sol                  |        0 |        0 |        0 |        0 |           16,29|
   InstOVWalletL1.sol                |        0 |        0 |        0 |        0 |    ... 58,70,75|
   InstOVWalletMain.sol              |        0 |        0 |        0 |        0 |    ... 38,45,49|
- contracts\yieldAdapters\           |      100 |       97 |      100 |      100 |                |
-  AaveAdapter.sol                   |      100 |    95.71 |      100 |      100 |                |
-  AaveV4Adapter.sol                 |      100 |    96.42 |      100 |      100 |                |
-  AvalancheYieldAdapter.sol         |      100 |    99.28 |      100 |      100 |                |
-  BaseYieldAdapter.sol              |      100 |    95.52 |      100 |      100 |                |
+ contracts\yieldAdapters\           |      100 |    97.63 |      100 |      100 |                |
+  AaveYieldAdapter.sol              |      100 |    98.88 |      100 |      100 |                |
+  AvalancheYieldAdapter.sol         |      100 |      100 |      100 |      100 |                |
+  BaseYieldAdapter.sol              |      100 |    95.23 |      100 |      100 |                |
 ------------------------------------|----------|----------|----------|----------|----------------|
-All files                           |    90.39 |    86.56 |    90.96 |    90.37 |                |
+All files                           |    88.91 |    85.15 |    89.94 |    88.83 |                |
 ------------------------------------|----------|----------|----------|----------|----------------|

@@ -26,7 +26,7 @@ export interface AuditAssetContext {
     portfolioSub?: Contract;
     /** Optional InventoryManager instance (for multi-chain host symbolId tracking) */
     inventoryManager?: Contract;
-    /** Optional active YieldAdapter instance (`AvalancheYieldAdapter`, `AaveAdapter`, `AaveV4Adapter`) */
+    /** Optional active YieldAdapter instance (`AvalancheYieldAdapter`, `AaveYieldAdapter`) */
     yieldAdapter?: Contract;
     /** Host-chain bytes32 symbol (e.g., `AVAX`, `WETH`, `USDt`, `USDT`) */
     hostSymbol: string;
@@ -195,7 +195,9 @@ const PORTFOLIO_TX_NAMES: Record<string, string> = {
  *   decimals > 7 ? 10 ** (decimals - 7) : 10
  */
 export function maxRoundingDust(decimals: number): BigNumber {
-    return decimals > 7 ? BigNumber.from(10).pow(decimals - 7) : BigNumber.from(10);
+    if (decimals > 8) return BigNumber.from(10).pow(decimals - 7);
+    if (decimals === 8) return BigNumber.from(2);
+    return BigNumber.from(10);
 }
 
 function scaleToHostDecimals(amount: BigNumber, fromDec: number, toDec: number): BigNumber {
@@ -831,24 +833,34 @@ export async function verifyGlobalDeploymentInvariants(
           )
         : undefined;
 
-    // Detect adapter flavor & optional WAVAX address
+    // Detect adapter flavor & optional WAVAX / Aave V3 Pool addresses
     let aavePoolAddr = ethers.constants.AddressZero;
     let wavaxAddr = ethers.constants.AddressZero;
-    let isAaveV3 = false;
-    let isAvalancheRouter = false;
-    let isAaveV4 = false;
+    let hasAaveV3Registry = false;
+    let hasBenqiRegistry = false;
+    let hasTokenRoutes = false;
+    let isLegacyAaveV3 = false;
+    let isLegacyAaveV4 = false;
 
     if (adapterProbe) {
         try {
             aavePoolAddr = await adapterProbe.aavePool();
-            isAaveV3 = true;
+            hasAaveV3Registry = true;
         } catch {}
         try {
             wavaxAddr = await adapterProbe.wavax();
-            isAvalancheRouter = true;
+            hasBenqiRegistry = true;
         } catch {}
-        if (!isAaveV3 && !isAvalancheRouter) {
-            isAaveV4 = true;
+        try {
+            await adapterProbe.tokenRoutes(ethers.constants.AddressZero);
+            hasTokenRoutes = true;
+        } catch {}
+        if (!hasTokenRoutes) {
+            if (hasAaveV3Registry) {
+                isLegacyAaveV3 = true;
+            } else {
+                isLegacyAaveV4 = true;
+            }
         }
 
         // Check WAVAX stranded balance on AvalancheYieldAdapter
@@ -862,7 +874,7 @@ export async function verifyGlobalDeploymentInvariants(
         }
 
         // Check Share-Registry Sync Invariant (`supportedATokens` / `supportedQiTokens`)
-        if (isAaveV3) {
+        if (hasAaveV3Registry) {
             const supportedATokens = await readAddressArray(adapterProbe, "supportedATokens");
             const seen = new Set<string>();
             for (const aTok of supportedATokens) {
@@ -880,7 +892,7 @@ export async function verifyGlobalDeploymentInvariants(
             }
         }
 
-        if (isAvalancheRouter) {
+        if (hasBenqiRegistry) {
             const supportedQiTokens = await readAddressArray(adapterProbe, "supportedQiTokens");
             const seen = new Set<string>();
             for (const qTok of supportedQiTokens) {
@@ -996,16 +1008,63 @@ export async function verifyGlobalDeploymentInvariants(
                 }
             }
 
-            // (b) Adapter -> external lending pool/spoke allowance must be 0 at rest (`forceApprove` consumed completely)
+            // (b) Adapter -> external lending pool/spoke/qiToken allowance must be 0 at rest (`forceApprove` consumed completely)
             if (adapterProbe) {
-                if (isAaveV3 && aavePoolAddr !== ethers.constants.AddressZero) {
+                if (hasTokenRoutes) {
+                    // Unified AaveYieldAdapter / AvalancheYieldAdapter (`Venue`: 0=NONE, 1=AAVE_V3, 2=AAVE_V4, 3=BENQI)
+                    try {
+                        const route = await adapterProbe.tokenRoutes(tokenAddr);
+                        const venueNum = Number(route.venue);
+                        if (venueNum === 1) {
+                            if (aavePoolAddr !== ethers.constants.AddressZero) {
+                                const poolAllowance = await getErc20Allowance(tokenAddr, adapterAddr, aavePoolAddr);
+                                if (poolAllowance.gt(0)) {
+                                    hardViolations.push(
+                                        `[${deploymentLabel}:${symUtf8}] DANGLING_POOL_ALLOWANCE: Adapter -> AavePool allowance is ${poolAllowance.toString()} at rest`
+                                    );
+                                }
+                            }
+                            if (route.target !== ethers.constants.AddressZero) {
+                                const flag: boolean = await adapterProbe.isAToken(route.target);
+                                if (!flag) {
+                                    const msg = `[${deploymentLabel}:${symUtf8}] ATOKEN_ROUTE_DESYNC: target=${route.target} has isAToken == false`;
+                                    if (allowDrift) softNotices.push(msg);
+                                    else hardViolations.push(msg);
+                                }
+                            }
+                        } else if (venueNum === 2 && route.target !== ethers.constants.AddressZero) {
+                            const spokeAllowance = await getErc20Allowance(tokenAddr, adapterAddr, route.target);
+                            if (spokeAllowance.gt(0)) {
+                                hardViolations.push(
+                                    `[${deploymentLabel}:${symUtf8}] DANGLING_SPOKE_ALLOWANCE: Adapter -> AaveV4Spoke allowance is ${spokeAllowance.toString()} at rest`
+                                );
+                            }
+                        } else if (venueNum === 3 && route.target !== ethers.constants.AddressZero) {
+                            const qiAllowance = await getErc20Allowance(tokenAddr, adapterAddr, route.target);
+                            if (qiAllowance.gt(0)) {
+                                hardViolations.push(
+                                    `[${deploymentLabel}:${symUtf8}] DANGLING_ROUTE_ALLOWANCE: Adapter -> qiToken (${shortAddr(
+                                        route.target
+                                    )}) allowance is ${qiAllowance.toString()} at rest`
+                                );
+                            }
+                            if (hasBenqiRegistry) {
+                                const flag: boolean = await adapterProbe.isQiToken(route.target);
+                                if (!flag) {
+                                    const msg = `[${deploymentLabel}:${symUtf8}] QITOKEN_ROUTE_DESYNC: target=${route.target} has isQiToken == false`;
+                                    if (allowDrift) softNotices.push(msg);
+                                    else hardViolations.push(msg);
+                                }
+                            }
+                        }
+                    } catch {}
+                } else if (isLegacyAaveV3 && aavePoolAddr !== ethers.constants.AddressZero) {
                     const poolAllowance = await getErc20Allowance(tokenAddr, adapterAddr, aavePoolAddr);
                     if (poolAllowance.gt(0)) {
                         hardViolations.push(
                             `[${deploymentLabel}:${symUtf8}] DANGLING_POOL_ALLOWANCE: Adapter -> AavePool allowance is ${poolAllowance.toString()} at rest`
                         );
                     }
-                    // Verify `tokenToAToken` <-> `isAToken` forward consistency
                     const mappedAToken: string = await adapterProbe.tokenToAToken(tokenAddr);
                     if (mappedAToken !== ethers.constants.AddressZero) {
                         const flag: boolean = await adapterProbe.isAToken(mappedAToken);
@@ -1015,7 +1074,7 @@ export async function verifyGlobalDeploymentInvariants(
                             );
                         }
                     }
-                } else if (isAaveV4) {
+                } else if (isLegacyAaveV4) {
                     try {
                         const mkt = await adapterProbe.tokenMarkets(tokenAddr);
                         if (mkt.enabled && mkt.spoke !== ethers.constants.AddressZero) {
@@ -1027,40 +1086,29 @@ export async function verifyGlobalDeploymentInvariants(
                             }
                         }
                     } catch {}
-                } else if (isAvalancheRouter) {
-                    try {
-                        const route = await adapterProbe.tokenRoutes(tokenAddr);
-                        if (Number(route.venue) !== 0 && route.target !== ethers.constants.AddressZero) {
-                            const targetAllowance = await getErc20Allowance(tokenAddr, adapterAddr, route.target);
-                            if (targetAllowance.gt(0)) {
-                                hardViolations.push(
-                                    `[${deploymentLabel}:${symUtf8}] DANGLING_ROUTE_ALLOWANCE: Adapter -> target (${shortAddr(
-                                        route.target
-                                    )}) allowance is ${targetAllowance.toString()} at rest`
-                                );
-                            }
-                            if (Number(route.venue) === 1) {
-                                const flag: boolean = await adapterProbe.isQiToken(route.target);
-                                if (!flag) {
-                                    const msg = `[${deploymentLabel}:${symUtf8}] QITOKEN_ROUTE_DESYNC: target=${route.target} has isQiToken == false`;
-                                    if (allowDrift) {
-                                        softNotices.push(msg);
-                                    } else {
-                                        hardViolations.push(msg);
-                                    }
-                                }
-                            }
-                        }
-                    } catch {}
                 }
             }
         }
 
-        // Also check WAVAX -> Spoke allowance when native AVAX (`address(0)`) is routed to Aave V4 on AvalancheYieldAdapter
-        if (tokenAddr === ethers.constants.AddressZero && adapterProbe && isAvalancheRouter && wavaxAddr !== ethers.constants.AddressZero) {
+        // Also check WAVAX -> Pool/Spoke allowance when native AVAX (`address(0)`) is routed to Aave V3 or Aave V4 on AvalancheYieldAdapter
+        if (
+            tokenAddr === ethers.constants.AddressZero &&
+            adapterProbe &&
+            hasTokenRoutes &&
+            hasBenqiRegistry &&
+            wavaxAddr !== ethers.constants.AddressZero
+        ) {
             try {
                 const nativeRoute = await adapterProbe.tokenRoutes(ethers.constants.AddressZero);
-                if (Number(nativeRoute.venue) === 2 && nativeRoute.target !== ethers.constants.AddressZero) {
+                const nativeVenue = Number(nativeRoute.venue);
+                if (nativeVenue === 1 && aavePoolAddr !== ethers.constants.AddressZero) {
+                    const wavaxPoolAllowance = await getErc20Allowance(wavaxAddr, adapterAddr, aavePoolAddr);
+                    if (wavaxPoolAllowance.gt(0)) {
+                        hardViolations.push(
+                            `[${deploymentLabel}:AVAX->WAVAX] DANGLING_WAVAX_POOL_ALLOWANCE: Adapter -> AavePool WAVAX allowance is ${wavaxPoolAllowance.toString()} at rest`
+                        );
+                    }
+                } else if (nativeVenue === 2 && nativeRoute.target !== ethers.constants.AddressZero) {
                     const wavaxSpokeAllowance = await getErc20Allowance(wavaxAddr, adapterAddr, nativeRoute.target);
                     if (wavaxSpokeAllowance.gt(0)) {
                         hardViolations.push(

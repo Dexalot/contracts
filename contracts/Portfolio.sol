@@ -129,7 +129,7 @@ abstract contract Portfolio is
         bytes32 _role,
         address _address
     ) public override(AccessControlUpgradeable, IAccessControlUpgradeable) onlyRole(DEFAULT_ADMIN_ROLE) {
-        _checkNonZero(_address);
+        UtilsLibrary.checkNonZero(_address);
         if (_role == DEFAULT_ADMIN_ROLE || _role == PORTFOLIO_BRIDGE_ROLE) {
             if (getRoleMemberCount(_role) <= 1) {
                 if (_role == DEFAULT_ADMIN_ROLE) revert DexalotErrors.CannotRemoveLastAdmin();
@@ -275,7 +275,7 @@ abstract contract Portfolio is
     /**
      * @notice Internal helper that deletes token state from base portfolio mappings
      * @dev Overridden in `PortfolioMain` to validate zero balances/allowances before deletion,
-     *      and called by `PortfolioSub.removeToken` after multi-chain bridge inventory checks.
+     * and called by `PortfolioSub.removeToken` after multi-chain bridge inventory checks.
      * @param _symbol Symbol of the token
      * @param _srcChainId Source chain ID associated with the token entry
      */
@@ -344,15 +344,6 @@ abstract contract Portfolio is
      */
     function setL1Decimals(bytes32 _symbol, uint8 _l1Decimals) external onlyRole(DEFAULT_ADMIN_ROLE) {
         tokenDetailsMap[_symbol].l1Decimals = _l1Decimals;
-    }
-
-    /**
-     * @notice Reverts if `_addr` is `address(0)`
-     * @dev Shared helper to avoid repeating `DexalotErrors.ZeroAddress()` across child contracts
-     * @param _addr Address to validate
-     */
-    function _checkNonZero(address _addr) internal pure {
-        if (_addr == address(0)) revert DexalotErrors.ZeroAddress();
     }
 
     /**

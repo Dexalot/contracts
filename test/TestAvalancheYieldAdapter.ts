@@ -43,6 +43,8 @@ import Utils from './utils';
 import {
     AvalancheYieldAdapter,
     MockQiAvax,
+    MockAaveV3Pool,
+    MockPoolAddressesProvider,
     MockAaveV4Hub,
     MockAaveV4Spoke,
     PortfolioMain,
@@ -69,6 +71,8 @@ describe("AvalancheYieldAdapter", () => {
     let portfolioMain: PortfolioMain;
     let avalancheYieldAdapter: AvalancheYieldAdapter;
     let mockQiAvax: MockQiAvax;
+    let mockAaveV3Pool: MockAaveV3Pool;
+    let mockAaveV3Provider: MockPoolAddressesProvider;
     let mockAaveV4Hub: MockAaveV4Hub;
     let mockAaveV4Spoke: MockAaveV4Spoke;
     let owner: SignerWithAddress;
@@ -98,6 +102,8 @@ describe("AvalancheYieldAdapter", () => {
         portfolioSub = portfolioContracts.portfolioSub;
         avalancheYieldAdapter = portfolioContracts.avalancheYieldAdapter;
         mockQiAvax = portfolioContracts.mockQiAvax;
+        mockAaveV3Pool = portfolioContracts.mockAaveV3Pool;
+        mockAaveV3Provider = portfolioContracts.mockAaveV3Provider;
         mockAaveV4Hub = portfolioContracts.mockAaveV4Hub;
         mockAaveV4Spoke = portfolioContracts.mockAaveV4Spoke;
 
@@ -138,7 +144,7 @@ describe("AvalancheYieldAdapter", () => {
         const AvalancheYieldAdapterFactory = await ethers.getContractFactory("AvalancheYieldAdapter");
         const replacementAdapter = await upgrades.deployProxy(
             AvalancheYieldAdapterFactory,
-            [portfolioMain.address, mockAaveV4Spoke.address, ethers.constants.AddressZero],
+            [portfolioMain.address, mockAaveV3Provider.address, mockAaveV4Spoke.address],
             { kind: "transparent" }
         );
         await expect(portfolioMain.setYieldAdapter(replacementAdapter.address))
@@ -541,8 +547,8 @@ describe("AvalancheYieldAdapter", () => {
         await expect(
             upgrades.deployProxy(AvalancheYieldAdapterFactory, [
                 ethers.constants.AddressZero,
+                mockAaveV3Provider.address,
                 mockAaveV4Spoke.address,
-                ethers.constants.AddressZero,
             ])
         ).to.be.revertedWithCustomError(avalancheYieldAdapter, "ZeroAddress");
 
@@ -1106,7 +1112,7 @@ describe("AvalancheYieldAdapter", () => {
 
         const avaxRoute = await avalancheYieldAdapter.tokenRoutes(ethers.constants.AddressZero);
         const usdcRoute = await avalancheYieldAdapter.tokenRoutes(usdc.address);
-        expect(avaxRoute.venue).to.equal(1); // Venue.BENQI
+        expect(avaxRoute.venue).to.equal(3); // Venue.BENQI
         expect(usdcRoute.venue).to.equal(2); // Venue.AAVE_V4
         expect(usdcRoute.target).to.equal(mockAaveV4Spoke.address);
         expect(usdcRoute.reserveId).to.equal(reserveId);
@@ -1205,7 +1211,7 @@ describe("AvalancheYieldAdapter", () => {
         await avalancheYieldAdapter.withdrawPrincipalToPortfolio(usdt.address);
         await expect(avalancheYieldAdapter.setBenqiMarket(usdt.address, mockQiUsdt.address))
             .to.emit(avalancheYieldAdapter, "TokenRouteUpdated")
-            .withArgs(usdt.address, 1, mockQiUsdt.address, 0);
+            .withArgs(usdt.address, 3, mockQiUsdt.address, 0);
         expect(await avalancheYieldAdapter.isQiToken(mockQiUsdt.address)).to.be.true;
         debugLog("17.2 Switched USDT back Aave V4 -> BENQI cleanly");
     });
@@ -1331,7 +1337,11 @@ describe("AvalancheYieldAdapter", () => {
         debugLog("\n=== [Test 20] Remaining AvalancheYieldAdapter Branch & Statement Coverage ===");
 
         await expect(
-            avalancheYieldAdapter.initialize(portfolioMain.address, mockAaveV4Spoke.address, ethers.constants.AddressZero)
+            avalancheYieldAdapter.initialize(
+                portfolioMain.address,
+                mockAaveV3Provider.address,
+                mockAaveV4Spoke.address
+            )
         ).to.be.reverted;
 
         await expect(avalancheYieldAdapter.connect(trader1).setComptroller(ethers.constants.AddressZero)).to.be.reverted;
@@ -1495,29 +1505,142 @@ describe("AvalancheYieldAdapter", () => {
         ).to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
         await avalancheYieldAdapter.disableTokenRoute(wavax.address);
 
-        // Clearing wavax after routing AVAX to Aave V4 hits ZeroAddress on _supplyAaveV4 (via rebalanceYield) & _withdrawAaveV4
+        // Attempting to clear or change wavax while native AVAX (address(0)) is routed to Aave V4 (or V3)
+        // is now blocked directly on-chain by setWavax (`InvalidMarketConfiguration`)!
         await avalancheYieldAdapter.setAaveV4Token(ethers.constants.AddressZero);
         await f.depositNative(portfolioMain, trader1, "10");
-        await avalancheYieldAdapter.setWavax(ethers.constants.AddressZero);
-
         await expect(
-            avalancheYieldAdapter.rebalanceYield(AVAX)
-        ).to.be.revertedWithCustomError(avalancheYieldAdapter, "ZeroAddress");
+            avalancheYieldAdapter.setWavax(ethers.constants.AddressZero)
+        ).to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
 
-        await avalancheYieldAdapter.setWavax(wavax.address);
         await avalancheYieldAdapter.rebalanceYield(AVAX);
         debugLog("20.3 Supplied 8 AVAX via Aave V4 WAVAX -> staked:", fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)));
-        await avalancheYieldAdapter.setWavax(ethers.constants.AddressZero);
-
         await expect(
-            avalancheYieldAdapter.connect(pmSigner).onWithdraw(ethers.constants.AddressZero, Utils.toWei("1"))
-        ).to.be.revertedWithCustomError(avalancheYieldAdapter, "ZeroAddress");
+            avalancheYieldAdapter.setWavax(ethers.constants.AddressZero)
+        ).to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
 
-        await avalancheYieldAdapter.setWavax(wavax.address);
         await avalancheYieldAdapter.withdrawPrincipalToPortfolio(ethers.constants.AddressZero);
         expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(0);
+        await avalancheYieldAdapter.disableTokenRoute(ethers.constants.AddressZero);
+        await avalancheYieldAdapter.setWavax(ethers.constants.AddressZero);
+        expect(await avalancheYieldAdapter.wavax()).to.equal(ethers.constants.AddressZero);
 
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
-        debugLog("20.4 Verified ZeroAddress on _supplyAaveV4 / _withdrawAaveV4 when wavax cleared & native unwind");
+        debugLog("20.4 Verified on-chain setWavax active-route guard & native unwind");
+    });
+
+    it("Should support Tri-Venue routing on Avalanche C-Chain (BENQI + Aave V3 + Aave V4), native AVAX <-> WAVAX on Aave V3, alias protection, and dual reward controllers", async () => {
+        debugLog("\n=== [Test 21] Tri-Venue Avalanche Routing (BENQI + Aave V3 + Aave V4) ===");
+        const wavax = await f.deployMockWrappedToken("WAVAX", 18);
+        const usdc = await f.deployMockToken("USDC", 6);
+        const usdt = await f.deployMockToken("USDT", 6);
+        const USDC = Utils.fromUtf8("USDC");
+        const USDT = Utils.fromUtf8("USDT");
+
+        await f.addToken(portfolioMain, portfolioSub, usdc, 0.5);
+        await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
+
+        // 1. Route USDC -> Aave V3 (Venue.AAVE_V3 = 1), USDT -> Aave V4 (Venue.AAVE_V4 = 2), while AVAX is on BENQI (Venue.BENQI = 3)
+        const aAvaUsdcAddr = await f.addAvalancheAaveV3Market(
+            portfolioMain,
+            avalancheYieldAdapter,
+            mockAaveV3Pool,
+            usdc,
+            "Aave Avalanche USDC",
+            "aAvaUSDC",
+            8000
+        );
+        const usdtReserveId = await f.addAvalancheAaveV4Market(
+            portfolioMain,
+            avalancheYieldAdapter,
+            mockAaveV4Spoke,
+            usdt,
+            8000
+        );
+
+        expect((await avalancheYieldAdapter.tokenRoutes(ethers.constants.AddressZero)).venue).to.equal(3); // BENQI
+        expect((await avalancheYieldAdapter.tokenRoutes(usdc.address)).venue).to.equal(1); // AAVE_V3
+        expect((await avalancheYieldAdapter.tokenRoutes(usdt.address)).venue).to.equal(2); // AAVE_V4
+        expect(await avalancheYieldAdapter.isAToken(aAvaUsdcAddr)).to.be.true;
+
+        // Protect Aave V3 aTokens against both sweepToken AND claimAndSweepBenqiRewards
+        const qiToken = await f.deployMockToken("QI", 18);
+        const MockComptrollerFactory = await ethers.getContractFactory("MockBenqiComptroller");
+        const mockComptroller = await MockComptrollerFactory.deploy(qiToken.address);
+        await avalancheYieldAdapter.setComptroller(mockComptroller.address);
+
+        await expect(avalancheYieldAdapter.sweepToken(aAvaUsdcAddr, treasurySafe.address))
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
+        await expect(avalancheYieldAdapter.claimAndSweepBenqiRewards(aAvaUsdcAddr, treasurySafe.address))
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
+
+        // 2. Deposit & rebalance across all 3 venues simultaneously
+        await f.depositNative(portfolioMain, trader1, "100");
+        await usdc.mint(trader1.address, Utils.parseUnits("5000", 6));
+        await usdt.mint(trader1.address, Utils.parseUnits("4000", 6));
+        await f.depositToken(portfolioMain, trader1, usdc, 6, USDC, "5000");
+        await f.depositToken(portfolioMain, trader1, usdt, 6, USDT, "4000");
+
+        await avalancheYieldAdapter.rebalanceYield(AVAX);
+        await avalancheYieldAdapter.rebalanceYield(USDC);
+        await avalancheYieldAdapter.rebalanceYield(USDT);
+
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
+        expect(await avalancheYieldAdapter.principalStaked(usdc.address)).to.equal(Utils.parseUnits("4000", 6));
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(Utils.parseUnits("3200", 6));
+
+        // 3. Accrue & harvest Aave V3 yield on USDC, plus claim Aave V3 liquidity mining incentives
+        const usdcYield = Utils.parseUnits("25", 6);
+        await usdc.mint(owner.address, usdcYield);
+        await usdc.connect(owner).approve(mockAaveV3Pool.address, usdcYield);
+        await mockAaveV3Pool.connect(owner).accrueYield(usdc.address, avalancheYieldAdapter.address, usdcYield);
+
+        await avalancheYieldAdapter.harvestYield(USDC);
+        expect(await portfolioMain.bridgeFeeCollected(USDC)).to.equal(usdcYield.sub(1));
+
+        const MockRewardsFactory = await ethers.getContractFactory("MockAaveRewardsController");
+        const mockRewards = await MockRewardsFactory.deploy();
+        await avalancheYieldAdapter.setRewardsController(mockRewards.address);
+        const avaxRewardToken = await f.deployMockToken("WAVAXR", 18);
+        await avaxRewardToken.mint(mockRewards.address, Utils.toWei("9"));
+        await mockRewards.setRewardBalance(avalancheYieldAdapter.address, avaxRewardToken.address, Utils.toWei("9"));
+        await avalancheYieldAdapter.claimAndSweepRewards(treasurySafe.address);
+        expect(await avaxRewardToken.balanceOf(treasurySafe.address)).to.equal(Utils.toWei("9"));
+
+        // 4. Migrate native AVAX from BENQI qiAVAX -> Aave V3 (`aAvaWAVAX`) with auto-wrap/harvest/unwrap & alias guard!
+        await avalancheYieldAdapter.withdrawPrincipalToPortfolio(ethers.constants.AddressZero);
+        await mockAaveV3Pool.initReserve(wavax.address, "Aave Avalanche WAVAX", "aAvaWAVAX", 18);
+        const aAvaWavaxAddr = (await mockAaveV3Pool.getReserveData(wavax.address)).aTokenAddress;
+
+        await avalancheYieldAdapter.setWavax(wavax.address);
+        await expect(avalancheYieldAdapter.setAaveV3Token(ethers.constants.AddressZero))
+            .to.emit(avalancheYieldAdapter, "TokenRouteUpdated")
+            .withArgs(ethers.constants.AddressZero, 1, aAvaWavaxAddr, 0);
+
+        // Cannot alias WAVAX onto the same Aave V3 aAvaWAVAX reserve while native AVAX uses it, and cannot clear wavax
+        await expect(avalancheYieldAdapter.setAaveV3Token(wavax.address))
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
+        await expect(avalancheYieldAdapter.setWavax(ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "InvalidMarketConfiguration");
+
+        // Rebalance 80 native AVAX -> auto-wraps to WAVAX & supplies into Aave V3!
+        await avalancheYieldAdapter.rebalanceYield(AVAX);
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
+        expect(await avalancheYieldAdapter.getAvailableLiquidity(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
+        expect(await wavax.balanceOf(avalancheYieldAdapter.address)).to.equal(0);
+
+        // Accrue 3 WAVAX yield on Aave V3 -> harvestYield auto-unwraps WAVAX -> native AVAX into bridgeFeeCollected[AVAX]!
+        await wavax.connect(owner).deposit({ value: Utils.toWei("3") });
+        await wavax.connect(owner).approve(mockAaveV3Pool.address, Utils.toWei("3"));
+        await mockAaveV3Pool.connect(owner).accrueYield(wavax.address, avalancheYieldAdapter.address, Utils.toWei("3"));
+        await avalancheYieldAdapter.harvestYield(AVAX);
+        expect(await portfolioMain.bridgeFeeCollected(AVAX)).to.equal(Utils.toWei("3").sub(1));
+
+        // Shortfall withdrawal of 50 native AVAX (> 20 idle) auto-unwraps 30 WAVAX from Aave V3 -> native AVAX!
+        await f.withdrawToken(portfolioSub, trader1, AVAX, 18, "50");
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("50"));
+        expect(await wavax.balanceOf(avalancheYieldAdapter.address)).to.equal(0);
+        expect(usdtReserveId).to.be.gte(0);
+        debugLog("21.1 Tri-Venue BENQI + Aave V3 + Aave V4 + native AVAX->Aave V3 auto-wrap/unwrap verified");
     });
 });

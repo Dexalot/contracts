@@ -7,7 +7,7 @@ import Utils from "./utils";
 import { SignerWithAddress } from "@nomiclabs/hardhat-ethers/signers";
 
 import {
-    AaveAdapter,
+    AaveYieldAdapter,
     AvalancheYieldAdapter,
     InventoryManager,
     LzV2App,
@@ -45,7 +45,7 @@ describe("MultiChain Deployments & Interactions", () => {
 
     let avalancheYieldAdapter: AvalancheYieldAdapter;
 
-    let aaveAdapter: AaveAdapter;
+    let aaveYieldAdapter: AaveYieldAdapter;
     let mockAavePool: MockAaveV3Pool;
     let weth: MockWrappedToken;
     let aWeth: MockToken;
@@ -135,10 +135,10 @@ describe("MultiChain Deployments & Interactions", () => {
         avalancheYieldAdapter = portfolioContracts.portfolioAvax.avalancheYieldAdapter;
 
         if (!portfolioContracts.portfolioArb.wrappedNative || !portfolioContracts.portfolioBase.wrappedNative
-            || !portfolioContracts.portfolioArb.aaveAdapter || !portfolioContracts.portfolioArb.mockAavePool) {
+            || !portfolioContracts.portfolioArb.aaveYieldAdapter || !portfolioContracts.portfolioArb.mockAavePool) {
             throw new Error("Arbitrum/Base portfolio must have wrappedNative deployed");
         }
-        aaveAdapter = portfolioContracts.portfolioArb.aaveAdapter;
+        aaveYieldAdapter = portfolioContracts.portfolioArb.aaveYieldAdapter;
         mockAavePool = portfolioContracts.portfolioArb.mockAavePool;
 
         weth = portfolioContracts.portfolioArb.wrappedNative;
@@ -193,9 +193,9 @@ describe("MultiChain Deployments & Interactions", () => {
         await f.addAvalancheBenqiMarket(portfolioAvax, avalancheYieldAdapter, USDtAvax, "BENQI USDt", "qiUSDt", 8000);
 
         await f.addToken(portfolioArb, portfolioSub, USDTArb, 0.5, 0, true, 0, "USDT");
-        const aUsdtAddr = await f.addAaveTokenMarket(
+        const aUsdtAddr = await f.addAaveYieldV3Market(
             portfolioArb,
-            aaveAdapter,
+            aaveYieldAdapter,
             mockAavePool,
             USDTArb,
             "Aave Arbitrum USDT",
@@ -488,16 +488,16 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
 
         // Keeper-Driven Vault Buffer: deposits stay idle until rebalanceYield is called
         await avalancheYieldAdapter.rebalanceYield(Utils.fromUtf8("USDt"));
-        await aaveAdapter.rebalanceYield(Utils.fromUtf8("USDT"));
+        await aaveYieldAdapter.rebalanceYield(Utils.fromUtf8("USDT"));
 
         debugLog(
             "11.1 After 100 USDt (Avax) + 100 USDT (Arb) deposits & keeper rebalance -> benqiStaked:",
             fmt(await avalancheYieldAdapter.principalStaked(USDtAvax.address), token_decimals),
             "| aaveStaked:",
-            fmt(await aaveAdapter.principalStaked(USDTArb.address), token_decimals)
+            fmt(await aaveYieldAdapter.principalStaked(USDTArb.address), token_decimals)
         );
         expect(await avalancheYieldAdapter.principalStaked(USDtAvax.address)).to.equal(depositWei.mul(8000).div(10000));
-        expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(depositWei.mul(8000).div(10000));
+        expect(await aaveYieldAdapter.principalStaked(USDTArb.address)).to.equal(depositWei.mul(8000).div(10000));
 
         const symbol = Utils.fromUtf8("USDT");
         let symbolId = Utils.fromUtf8("USDt" + cChain.chainListOrgId);
@@ -553,7 +553,7 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
             "11.3 After 50 USDT Arb withdraw (fee:",
             fmt(arbFee, token_decimals),
             ") -> aaveStaked:",
-            fmt(await aaveAdapter.principalStaked(USDTArb.address), token_decimals),
+            fmt(await aaveYieldAdapter.principalStaked(USDTArb.address), token_decimals),
             "| pmIdle:",
             fmt(await USDTArb.balanceOf(portfolioArb.address), token_decimals)
         );
@@ -561,7 +561,7 @@ it("Should deposit native portfolioMain & withdraw from Subnet back to original 
             Utils.parseUnits(totalDeposits.toString(), token_decimals)
         );
         expect(await USDTArb.balanceOf(portfolioArb.address)).to.equal(0);
-        expect(await aaveAdapter.principalStaked(USDTArb.address)).to.equal(remainingArbFunds);
+        expect(await aaveYieldAdapter.principalStaked(USDTArb.address)).to.equal(remainingArbFunds);
 
         symbolId = Utils.fromUtf8("USDt" + cChain.chainListOrgId);
         expect(await inventoryManager.get(symbol, symbolId)).to.be.equal(withdrawWei.add(cChainfee));

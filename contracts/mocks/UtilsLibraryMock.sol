@@ -118,6 +118,40 @@ contract UtilsLibraryMock {
         return UtilsLibrary.getQuoteAmount(_baseDecimals, _price, _quantity);
     }
 
+    address[] private _testAddrArray;
+
+    function scaleQuantity(
+        uint256 _quantity,
+        uint8 _fromDecimals,
+        uint8 _toDecimals
+    ) external pure returns (uint256) {
+        return UtilsLibrary.scaleQuantity(_quantity, _fromDecimals, _toDecimals);
+    }
+
+    function checkNonZero(address _addr) external pure {
+        UtilsLibrary.checkNonZero(_addr);
+    }
+
+    function checkNonZeroAmount(uint256 _amount) external pure {
+        UtilsLibrary.checkNonZeroAmount(_amount);
+    }
+
+    function testRemoveFromAddressArray(
+        address[] calldata _seed,
+        address _item
+    ) external returns (address[] memory) {
+        delete _testAddrArray;
+        for (uint256 i = 0; i < _seed.length; ++i) {
+            _testAddrArray.push(_seed[i]);
+        }
+        UtilsLibrary.removeFromAddressArray(_testAddrArray, _item);
+        return _testAddrArray;
+    }
+
+    function bubbleRevert(bytes memory _reason) external pure {
+        UtilsLibrary.bubbleRevert(_reason);
+    }
+
     function slice(bytes memory _bytes, uint256 _start, uint256 _length) external pure returns (bytes memory) {
         return UtilsLibrary.slice(_bytes, _start, _length);
     }

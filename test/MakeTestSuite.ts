@@ -47,12 +47,12 @@ import {
     FeeCollector,
     BuybackVault,
     AlotBurner,
-    AaveAdapter,
-    AaveV4Adapter,
+    AaveYieldAdapter,
     AvalancheYieldAdapter,
     MockQiToken,
     MockQiAvax,
     MockAaveV3Pool,
+    MockPoolAddressesProvider,
     MockAaveV4Hub,
     MockAaveV4Spoke
 } from '../typechain-types'
@@ -121,6 +121,8 @@ interface PortfolioAvaxContracts {
     alotBurner: AlotBurner,
     avalancheYieldAdapter: AvalancheYieldAdapter,
     mockQiAvax: MockQiAvax,
+    mockAaveV3Pool: MockAaveV3Pool,
+    mockAaveV3Provider: MockPoolAddressesProvider,
     mockAaveV4Hub: MockAaveV4Hub,
     mockAaveV4Spoke: MockAaveV4Spoke
 }
@@ -173,25 +175,20 @@ interface VaultContracts {
     dexalotRFQ: DexalotRFQ
 }
 
-interface AaveYieldContracts {
-    aaveAdapter: AaveAdapter,
-    mockAavePool: MockAaveV3Pool,
-    weth: MockWrappedToken,
-}
-
-interface AaveV4YieldContracts {
-    aaveV4Adapter: AaveV4Adapter,
-    mockAaveV4Hub: MockAaveV4Hub,
-    mockAaveV4Spoke: MockAaveV4Spoke,
+export interface AaveUnifiedYieldContracts {
+    aaveYieldAdapter: AaveYieldAdapter,
+    mockAavePool?: MockAaveV3Pool,
+    addressesProvider?: MockPoolAddressesProvider,
+    mockAaveV4Hub?: MockAaveV4Hub,
+    mockAaveV4Spoke?: MockAaveV4Spoke,
     weth: MockWrappedToken,
 }
 
 interface PortfolioMainBundle {
     portfolioMain: PortfolioMain,
     wrappedNative?: MockWrappedToken,
-    aaveAdapter?: AaveAdapter,
+    aaveYieldAdapter?: AaveYieldAdapter,
     mockAavePool?: MockAaveV3Pool,
-    aaveV4Adapter?: AaveV4Adapter,
     mockAaveV4Hub?: MockAaveV4Hub,
     mockAaveV4Spoke?: MockAaveV4Spoke
 }
@@ -641,8 +638,8 @@ export const deployCompleteAvaxPortfolio = async (addMainnetAlot= false): Promis
     const portfolioMainnetBundle = await deployPortfolioMain(cChain);
     const portfolioMain = portfolioMainnetBundle.portfolioMain;
 
-    // Avalanche C-Chain (AvalancheYieldAdapter: BENQI + Aave V4 router, wavax = AddressZero)
-    const { avalancheYieldAdapter, mockQiAvax, mockAaveV4Hub, mockAaveV4Spoke } =
+    // Avalanche C-Chain (AvalancheYieldAdapter: BENQI + Aave V3 + Aave V4 router, wavax = AddressZero)
+    const { avalancheYieldAdapter, mockQiAvax, mockAaveV3Pool, mockAaveV3Provider, mockAaveV4Hub, mockAaveV4Spoke } =
         await deployAvalancheYieldAdapter(portfolioMainnetBundle.portfolioMain, ethers.constants.AddressZero);
     await portfolioMainnetBundle.portfolioMain.setYieldStakeBps(cChain.nativeBytes32, 8000); // 80% AVAX staked
     debugLog(`[Deploy] C-Chain AVAX yieldStakeBps set to 8000`);
@@ -732,6 +729,8 @@ export const deployCompleteAvaxPortfolio = async (addMainnetAlot= false): Promis
         alotBurner,
         avalancheYieldAdapter,
         mockQiAvax,
+        mockAaveV3Pool,
+        mockAaveV3Provider,
         mockAaveV4Hub,
         mockAaveV4Spoke
     }
@@ -798,24 +797,15 @@ export const deployCompleteMultiChainPortfolio = async (addAvaxChainAlot= false 
 
     const { other1 } = await getAccounts()
 
-    // 1. Deploy and wire AaveAdapter (V3) to Arbitrum PortfolioMain (registers WETH -> aArbWETH)
-    const { aaveAdapter, mockAavePool } = await deployAaveAdapter(
-        portfolioArb
-    );
-    portfolioArb.aaveAdapter = aaveAdapter;
-    portfolioArb.mockAavePool = mockAavePool;
+    // 1. Deploy and wire unified AaveYieldAdapter (V3 + V4) to Arbitrum PortfolioMain (registers WETH -> Aave V3)
+    await deployAaveYieldAdapter(portfolioArb, { enableV3: true, enableV4: true, defaultWethVenue: "V3" });
 
     // 2. Enable 80% staking for WETH on Arbitrum PortfolioMain
     await portfolioArb.portfolioMain.setYieldStakeBps(arbitrumChain.wNativeBytes32, 8000);
     debugLog(`[Deploy] Arb WETH yieldStakeBps set to 8000`);
 
-    // 3. Deploy and wire AaveV4Adapter to Base PortfolioMain (registers WETHB on Spoke/Hub)
-    const { aaveV4Adapter, mockAaveV4Hub, mockAaveV4Spoke } = await deployAaveV4Adapter(
-        portfolioBase
-    );
-    portfolioBase.aaveV4Adapter = aaveV4Adapter;
-    portfolioBase.mockAaveV4Hub = mockAaveV4Hub;
-    portfolioBase.mockAaveV4Spoke = mockAaveV4Spoke;
+    // 3. Deploy and wire unified AaveYieldAdapter (V4-only mode) to Base PortfolioMain (registers WETHB -> Aave V4)
+    await deployAaveYieldAdapter(portfolioBase, { enableV3: false, enableV4: true, defaultWethVenue: "V4" });
 
     // 4. Enable 80% staking for WETHB on Base PortfolioMain
     await portfolioBase.portfolioMain.setYieldStakeBps(baseChain.wNativeBytes32, 8000);
@@ -1042,12 +1032,14 @@ export const setBridgeSubSettings = async (delayedTransfers: DelayedTransfers, s
 }
 
 // ------------------------------------------------------------------------------------------------
-// Yield Adapters: AvalancheYieldAdapter (C-Chain), AaveAdapter V3 (Arbitrum One) & AaveV4Adapter (Base)
+// Yield Adapters: AvalancheYieldAdapter (C-Chain) & AaveYieldAdapter (Arbitrum One / Base)
 // ------------------------------------------------------------------------------------------------
 
 export interface AvalancheYieldRouterContracts {
     avalancheYieldAdapter: AvalancheYieldAdapter,
     mockQiAvax: MockQiAvax,
+    mockAaveV3Pool: MockAaveV3Pool,
+    mockAaveV3Provider: MockPoolAddressesProvider,
     mockAaveV4Hub: MockAaveV4Hub,
     mockAaveV4Spoke: MockAaveV4Spoke,
 }
@@ -1056,10 +1048,21 @@ export const deployAvalancheYieldAdapter = async (
     portfolioMain: PortfolioMain,
     wavaxAddress: string = ethers.constants.AddressZero
 ): Promise<AvalancheYieldRouterContracts> => {
-    debugLog(`[Deploy] AvalancheYieldAdapter (C-Chain, wavax=${wavaxAddress})...`);
+    debugLog(`[Deploy] AvalancheYieldAdapter (C-Chain Tri-Venue, wavax=${wavaxAddress})...`);
     const MockQiAvaxFactory = await ethers.getContractFactory("MockQiAvax");
     const mockQiAvax = (await MockQiAvaxFactory.deploy()) as MockQiAvax;
     await mockQiAvax.deployed();
+
+    const MockAaveV3PoolFactory = await ethers.getContractFactory("MockAaveV3Pool");
+    const mockAaveV3Pool = (await MockAaveV3PoolFactory.deploy()) as MockAaveV3Pool;
+    await mockAaveV3Pool.deployed();
+
+    const MockProviderFactory = await ethers.getContractFactory("MockPoolAddressesProvider");
+    const mockAaveV3Provider = (await MockProviderFactory.deploy(
+        mockAaveV3Pool.address,
+        ethers.constants.AddressZero
+    )) as MockPoolAddressesProvider;
+    await mockAaveV3Provider.deployed();
 
     const MockAaveV4HubFactory = await ethers.getContractFactory("MockAaveV4Hub");
     const mockAaveV4Hub = (await MockAaveV4HubFactory.deploy()) as MockAaveV4Hub;
@@ -1072,19 +1075,138 @@ export const deployAvalancheYieldAdapter = async (
     const AvalancheYieldAdapterFactory = await ethers.getContractFactory("AvalancheYieldAdapter");
     const avalancheYieldAdapter = (await upgrades.deployProxy(
         AvalancheYieldAdapterFactory,
-        [portfolioMain.address, mockAaveV4Spoke.address, wavaxAddress],
+        [portfolioMain.address, mockAaveV3Provider.address, mockAaveV4Spoke.address],
         { kind: "transparent" }
     )) as AvalancheYieldAdapter;
     await avalancheYieldAdapter.deployed();
+
+    if (wavaxAddress !== ethers.constants.AddressZero) {
+        await avalancheYieldAdapter.setWavax(wavaxAddress);
+    }
 
     // Wire router adapter to PortfolioMain
     await portfolioMain.setYieldAdapter(avalancheYieldAdapter.address);
 
     // Default native AVAX (address(0)) => BENQI qiAVAX (zero wrap/unwrap overhead)
     await avalancheYieldAdapter.setBenqiMarket(ethers.constants.AddressZero, mockQiAvax.address);
-    debugLog(`[Deploy]   AvalancheYieldAdapter @ ${avalancheYieldAdapter.address} | qiAVAX @ ${mockQiAvax.address} | Hub @ ${mockAaveV4Hub.address} | Spoke @ ${mockAaveV4Spoke.address}`);
+    debugLog(
+        `[Deploy]   AvalancheYieldAdapter @ ${avalancheYieldAdapter.address} | qiAVAX @ ${mockQiAvax.address} | V3Pool @ ${mockAaveV3Pool.address} | Hub @ ${mockAaveV4Hub.address} | Spoke @ ${mockAaveV4Spoke.address}`
+    );
 
-    return { avalancheYieldAdapter, mockQiAvax, mockAaveV4Hub, mockAaveV4Spoke };
+    return {
+        avalancheYieldAdapter,
+        mockQiAvax,
+        mockAaveV3Pool,
+        mockAaveV3Provider,
+        mockAaveV4Hub,
+        mockAaveV4Spoke,
+    };
+};
+
+export const addAvalancheAaveV3Market = async (
+    portfolioMain: PortfolioMain,
+    avalancheYieldAdapter: AvalancheYieldAdapter,
+    mockAaveV3Pool: MockAaveV3Pool,
+    token: MockToken | MockWrappedToken,
+    aName: string,
+    aSymbol: string,
+    yieldStakeBps = 8000
+): Promise<string> => {
+    const sym = await token.symbol();
+    const decimals = await token.decimals();
+    await mockAaveV3Pool.initReserve(token.address, aName, aSymbol, decimals);
+
+    await avalancheYieldAdapter.setAaveV3Token(token.address);
+    if (yieldStakeBps > 0) {
+        await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
+    }
+    const aTokenAddr = (await mockAaveV3Pool.getReserveData(token.address)).aTokenAddress;
+    debugLog(`[Deploy]   Added C-Chain Aave V3 market ${sym} -> ${aSymbol} @ ${aTokenAddr} (bps=${yieldStakeBps})`);
+    return aTokenAddr;
+};
+
+export const deployAaveYieldAdapter = async (
+    portfolioBundle: PortfolioMainBundle,
+    options: { enableV3?: boolean; enableV4?: boolean; defaultWethVenue?: "V3" | "V4" | "NONE" } = {}
+): Promise<AaveUnifiedYieldContracts> => {
+    const { portfolioMain, wrappedNative: weth } = portfolioBundle;
+    if (!weth) {
+        throw new Error("deployAaveYieldAdapter requires portfolioBundle.wrappedNative to be deployed");
+    }
+    const enableV3 = options.enableV3 ?? true;
+    const enableV4 = options.enableV4 ?? true;
+    const defaultWethVenue = options.defaultWethVenue ?? (enableV3 ? "V3" : enableV4 ? "V4" : "NONE");
+
+    let mockAavePool: MockAaveV3Pool | undefined;
+    let addressesProvider: MockPoolAddressesProvider | undefined;
+    let mockAaveV4Hub: MockAaveV4Hub | undefined;
+    let mockAaveV4Spoke: MockAaveV4Spoke | undefined;
+
+    if (enableV3) {
+        const MockAaveV3PoolFactory = await ethers.getContractFactory("MockAaveV3Pool");
+        mockAavePool = (await MockAaveV3PoolFactory.deploy()) as MockAaveV3Pool;
+        await mockAavePool.deployed();
+        await mockAavePool.initReserve(weth.address, "Aave WETH", "aWETH", 18);
+
+        const MockProviderFactory = await ethers.getContractFactory("MockPoolAddressesProvider");
+        addressesProvider = (await MockProviderFactory.deploy(
+            mockAavePool.address,
+            ethers.constants.AddressZero
+        )) as MockPoolAddressesProvider;
+        await addressesProvider.deployed();
+    }
+
+    if (enableV4) {
+        const MockAaveV4HubFactory = await ethers.getContractFactory("MockAaveV4Hub");
+        mockAaveV4Hub = (await MockAaveV4HubFactory.deploy()) as MockAaveV4Hub;
+        await mockAaveV4Hub.deployed();
+
+        const MockAaveV4SpokeFactory = await ethers.getContractFactory("MockAaveV4Spoke");
+        mockAaveV4Spoke = (await MockAaveV4SpokeFactory.deploy(mockAaveV4Hub.address)) as MockAaveV4Spoke;
+        await mockAaveV4Spoke.deployed();
+        await mockAaveV4Spoke.initReserve(weth.address);
+    }
+
+    // Unlink any pre-existing adapter on portfolioMain once unwound
+    const existingAdapterAddr = await portfolioMain.yieldAdapter();
+    if (existingAdapterAddr !== ethers.constants.AddressZero) {
+        const oldAd = await ethers.getContractAt("BaseYieldAdapter", existingAdapterAddr);
+        await oldAd.withdrawPrincipalToPortfolio(weth.address);
+    }
+
+    const AaveYieldAdapterFactory = await ethers.getContractFactory("AaveYieldAdapter");
+    const aaveYieldAdapter = (await upgrades.deployProxy(
+        AaveYieldAdapterFactory,
+        [
+            portfolioMain.address,
+            addressesProvider ? addressesProvider.address : ethers.constants.AddressZero,
+            mockAaveV4Spoke ? mockAaveV4Spoke.address : ethers.constants.AddressZero,
+        ],
+        { kind: "transparent" }
+    )) as AaveYieldAdapter;
+    await aaveYieldAdapter.deployed();
+
+    await portfolioMain.setYieldAdapter(aaveYieldAdapter.address);
+
+    if (defaultWethVenue === "V3" && enableV3) {
+        await aaveYieldAdapter.setAaveV3Token(weth.address);
+    } else if (defaultWethVenue === "V4" && enableV4) {
+        await aaveYieldAdapter.setAaveV4Token(weth.address);
+    }
+
+    portfolioBundle.aaveYieldAdapter = aaveYieldAdapter;
+    if (mockAavePool) portfolioBundle.mockAavePool = mockAavePool;
+    if (mockAaveV4Hub) portfolioBundle.mockAaveV4Hub = mockAaveV4Hub;
+    if (mockAaveV4Spoke) portfolioBundle.mockAaveV4Spoke = mockAaveV4Spoke;
+
+    return {
+        aaveYieldAdapter,
+        mockAavePool,
+        addressesProvider,
+        mockAaveV4Hub,
+        mockAaveV4Spoke,
+        weth,
+    };
 };
 
 export const addAvalancheBenqiMarket = async (
@@ -1127,108 +1249,9 @@ export const addAvalancheAaveV4Market = async (
     return reserveId;
 };
 
-export const deployAaveV4Adapter = async (
-    portfolioBundle: PortfolioMainBundle
-): Promise<AaveV4YieldContracts> => {
-    const { portfolioMain, wrappedNative: weth } = portfolioBundle;
-    if (!weth) {
-        throw new Error("deployAaveV4Adapter requires portfolioBundle.wrappedNative to be deployed");
-    }
-    debugLog(`[Deploy] AaveV4Adapter (Base)...`);
-
-    const MockAaveV4HubFactory = await ethers.getContractFactory("MockAaveV4Hub");
-    const mockAaveV4Hub = (await MockAaveV4HubFactory.deploy()) as MockAaveV4Hub;
-    await mockAaveV4Hub.deployed();
-
-    const MockAaveV4SpokeFactory = await ethers.getContractFactory("MockAaveV4Spoke");
-    const mockAaveV4Spoke = (await MockAaveV4SpokeFactory.deploy(mockAaveV4Hub.address)) as MockAaveV4Spoke;
-    await mockAaveV4Spoke.deployed();
-
-    await mockAaveV4Spoke.initReserve(weth.address);
-
-    const AaveV4AdapterFactory = await ethers.getContractFactory("AaveV4Adapter");
-    const aaveV4Adapter = (await upgrades.deployProxy(
-        AaveV4AdapterFactory,
-        [portfolioMain.address, mockAaveV4Spoke.address],
-        { kind: "transparent" }
-    )) as AaveV4Adapter;
-    await aaveV4Adapter.deployed();
-
-    await portfolioMain.setYieldAdapter(aaveV4Adapter.address);
-    await aaveV4Adapter.setSupportedToken(weth.address, true);
-
-    portfolioBundle.aaveV4Adapter = aaveV4Adapter;
-    portfolioBundle.mockAaveV4Hub = mockAaveV4Hub;
-    portfolioBundle.mockAaveV4Spoke = mockAaveV4Spoke;
-    debugLog(`[Deploy]   AaveV4Adapter @ ${aaveV4Adapter.address} | Hub @ ${mockAaveV4Hub.address} | Spoke @ ${mockAaveV4Spoke.address}`);
-
-    return { aaveV4Adapter, mockAaveV4Hub, mockAaveV4Spoke, weth };
-};
-
-export const addAaveV4TokenMarket = async (
+export const addAaveYieldV3Market = async (
     portfolioMain: PortfolioMain,
-    aaveV4Adapter: AaveV4Adapter,
-    mockAaveV4Spoke: MockAaveV4Spoke,
-    token: MockToken | MockWrappedToken,
-    yieldStakeBps = 8000
-): Promise<BigNumber> => {
-    const sym = await token.symbol();
-    await mockAaveV4Spoke.initReserve(token.address);
-    const reserveId = await mockAaveV4Spoke.tokenToReserveId(token.address);
-
-    await aaveV4Adapter.setSupportedToken(token.address, true);
-    if (yieldStakeBps > 0) {
-        await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
-    }
-    debugLog(`[Deploy]   Added Base Aave V4 market ${sym} -> reserveId=${reserveId.toString()} (bps=${yieldStakeBps})`);
-    return reserveId;
-};
-
-export const deployAaveAdapter = async (
-    portfolioBundle: PortfolioMainBundle
-): Promise<AaveYieldContracts> => {
-    const { portfolioMain, wrappedNative: weth } = portfolioBundle;
-    if (!weth) {
-        throw new Error("deployAaveAdapter requires portfolioBundle.wrappedNative to be deployed");
-    }
-    debugLog(`[Deploy] AaveAdapter V3 (Arbitrum)...`);
-
-    // 1. Deploy MockAaveV3Pool & MockPoolAddressesProvider
-    const MockAaveV3PoolFactory = await ethers.getContractFactory("MockAaveV3Pool");
-    const mockAavePool = (await MockAaveV3PoolFactory.deploy()) as MockAaveV3Pool;
-    await mockAavePool.deployed();
-
-    await mockAavePool.initReserve(weth.address, "Aave Arbitrum WETH", "aArbWETH", 18);
-
-    const MockProviderFactory = await ethers.getContractFactory("MockPoolAddressesProvider");
-    const addressesProvider = await MockProviderFactory.deploy(mockAavePool.address, ethers.constants.AddressZero);
-    await addressesProvider.deployed();
-
-    // 2. Deploy AaveAdapter TransparentUpgradeableProxy (2 args: portfolioMain, addressesProvider)
-    const AaveAdapterFactory = await ethers.getContractFactory("AaveAdapter");
-    const aaveAdapter = (await upgrades.deployProxy(
-        AaveAdapterFactory,
-        [portfolioMain.address, addressesProvider.address],
-        { kind: "transparent" }
-    )) as AaveAdapter;
-    await aaveAdapter.deployed();
-
-    // Wire adapter to PortfolioMain
-    await portfolioMain.setYieldAdapter(aaveAdapter.address);
-
-    // Register WETH reserve (ERC-20 only — PortfolioMain wraps ETH into WETH on deposit)
-    await aaveAdapter.setSupportedToken(weth.address, true);
-
-    portfolioBundle.aaveAdapter = aaveAdapter;
-    portfolioBundle.mockAavePool = mockAavePool;
-    debugLog(`[Deploy]   AaveAdapter V3 @ ${aaveAdapter.address} | MockAaveV3Pool @ ${mockAavePool.address}`);
-
-    return { aaveAdapter, mockAavePool, weth };
-};
-
-export const addAaveTokenMarket = async (
-    portfolioMain: PortfolioMain,
-    aaveAdapter: AaveAdapter,
+    aaveYieldAdapter: AaveYieldAdapter,
     mockAavePool: MockAaveV3Pool,
     token: MockToken | MockWrappedToken,
     aName: string,
@@ -1239,12 +1262,12 @@ export const addAaveTokenMarket = async (
     const decimals = await token.decimals();
     await mockAavePool.initReserve(token.address, aName, aSymbol, decimals);
 
-    await aaveAdapter.setSupportedToken(token.address, true);
+    await aaveYieldAdapter.setAaveV3Token(token.address);
     if (yieldStakeBps > 0) {
         await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
     }
     const aTokenAddr = (await mockAavePool.getReserveData(token.address)).aTokenAddress;
-    debugLog(`[Deploy]   Added Arb Aave V3 market ${sym} -> ${aSymbol} @ ${aTokenAddr} (bps=${yieldStakeBps})`);
+    debugLog(`[Deploy]   Added AaveYieldAdapter V3 market ${sym} -> ${aSymbol} @ ${aTokenAddr} (bps=${yieldStakeBps})`);
     return aTokenAddr;
 };
 

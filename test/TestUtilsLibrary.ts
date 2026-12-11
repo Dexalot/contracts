@@ -305,4 +305,46 @@ describe("UtilsLibrary via UtilsLibraryMock", function () {
 		expect(ethers.utils.hexDataLength(slice40)).to.be.equal(40);
 		debugLog("[Utils Test 18] slice verified (overflow, OOB, partial, 0B, 32B, 40B)");
 	});
+
+	it('Should verify scaleQuantity(), checkNonZero(), checkNonZeroAmount(), removeFromAddressArray(), and bubbleRevert()', async () => {
+		const [owner, user1, user2] = await ethers.getSigners();
+
+		// 1. scaleQuantity across ==, >, and < decimals
+		const val18 = Utils.parseUnits("12.345678", 18);
+		const val6 = Utils.parseUnits("12.345678", 6);
+		expect(await utilsLibraryMock.scaleQuantity(val18, 18, 18)).to.be.equal(val18);
+		expect(await utilsLibraryMock.scaleQuantity(val18, 18, 6)).to.be.equal(val6);
+		expect(await utilsLibraryMock.scaleQuantity(val6, 6, 18)).to.be.equal(val18);
+
+		// 2. checkNonZero & checkNonZeroAmount
+		await utilsLibraryMock.checkNonZero(owner.address);
+		await expect(utilsLibraryMock.checkNonZero(ethers.constants.AddressZero))
+			.to.be.revertedWithCustomError(utilsLibraryMock, "ZeroAddress");
+
+		await utilsLibraryMock.checkNonZeroAmount(1);
+		await expect(utilsLibraryMock.checkNonZeroAmount(0))
+			.to.be.revertedWithCustomError(utilsLibraryMock, "ZeroAmount");
+
+		// 3. removeFromAddressArray (swap-and-pop hit at middle, hit at end, miss, and empty)
+		const resMid = await utilsLibraryMock.callStatic.testRemoveFromAddressArray(
+			[owner.address, user1.address, user2.address],
+			owner.address
+		);
+		expect(resMid).to.deep.equal([user2.address, user1.address]);
+
+		const resMiss = await utilsLibraryMock.callStatic.testRemoveFromAddressArray(
+			[owner.address, user1.address],
+			user2.address
+		);
+		expect(resMiss).to.deep.equal([owner.address, user1.address]);
+
+		const resEmpty = await utilsLibraryMock.callStatic.testRemoveFromAddressArray([], owner.address);
+		expect(resEmpty).to.deep.equal([]);
+
+		// 4. bubbleRevert re-throws exact ABI-encoded revert reason
+		const errSelector = ethers.utils.id("Error(string)").slice(0, 10);
+		const encodedMsg = ethers.utils.defaultAbiCoder.encode(["string"], ["custom-bubbled-error"]).slice(2);
+		await expect(utilsLibraryMock.bubbleRevert(errSelector + encodedMsg)).to.be.revertedWith("custom-bubbled-error");
+		debugLog("[Utils Test 19] scaleQuantity, checkNonZero, checkNonZeroAmount, removeFromAddressArray & bubbleRevert verified");
+	});
 });

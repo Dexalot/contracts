@@ -16,22 +16,22 @@ import "./interfaces/IYieldAdapter.sol";
  * @title Mainnet Portfolio
  * @notice Host-chain custody gateway for deposits into Dexalot L1 and withdrawals back to users' wallets.
  * @dev Locks user deposits on the host chain (wrapping native gas tokens into `wrappedNative` when
- *      `nativeDepositsRestricted` is enabled), forwards cross-chain deposit messages through
- *      `portfolioBridge`, and releases funds upon `Tx.WITHDRAW` messages from Dexalot L1.
- *      Uses a Keeper-Driven Vault Buffer model when an external `IYieldAdapter` (e.g., BENQI, Aave V3, Aave V4)
- *      is configured:
- *      - User deposits remain idle in `PortfolioMain` (zero lending-protocol gas or revert surface on deposit)
- *        until `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE` rebalances toward `yieldStakeBps`.
- *      - DESIGN CHOICE (FIFO Idle-First Withdrawal Waterfall): User withdrawals consume idle user reserves
- *        first (`_quantity <= idle` settles directly from `PortfolioMain` with zero external lending-pool
- *        calls, zero `try/catch` gas cushions, and zero low-gas or flash-loan timing vectors) and invoke
- *        `yieldAdapter.onWithdraw` strictly for any mandatory `shortfall = _quantity - idle` while keeping
- *        `bridgeFeeCollected` isolated and redeemable only by `DEFAULT_ADMIN_ROLE`. During external lending
- *        market illiquidity (`poolLiquidity < staked`), early withdrawals `<= idle` intentionally consume
- *        the hot idle buffer while idle replenishment and emergency liquidity rescues are handled
- *        asynchronously by `KEEPER_ROLE` (`rebalanceYield`) and `DEFAULT_ADMIN_ROLE` (`setYieldStakeBps(0)`,
- *        `withdrawPrincipalToPortfolio`), bounded on L1 by `DelayedTransfers` and `AuctionMode`.
- *      `ExchangeMain` requires `DEFAULT_ADMIN_ROLE` on `PortfolioMain` to manage token and parameter updates.
+ * `nativeDepositsRestricted` is enabled), forwards cross-chain deposit messages through
+ * `portfolioBridge`, and releases funds upon `Tx.WITHDRAW` messages from Dexalot L1.
+ * Uses a Keeper-Driven Vault Buffer model when an external `IYieldAdapter` (e.g., BENQI, Aave V3, Aave V4)
+ * is configured:
+ * - User deposits remain idle in `PortfolioMain` (zero lending-protocol gas or revert surface on deposit)
+ * until `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE` rebalances toward `yieldStakeBps`.
+ * - DESIGN CHOICE (FIFO Idle-First Withdrawal Waterfall): User withdrawals consume idle user reserves
+ * first (`_quantity <= idle` settles directly from `PortfolioMain` with zero external lending-pool
+ * calls, zero `try/catch` gas cushions, and zero low-gas or flash-loan timing vectors) and invoke
+ * `yieldAdapter.onWithdraw` strictly for any mandatory `shortfall = _quantity - idle` while keeping
+ * `bridgeFeeCollected` isolated and redeemable only by `DEFAULT_ADMIN_ROLE`. During external lending
+ * market illiquidity (`poolLiquidity < staked`), early withdrawals `<= idle` intentionally consume
+ * the hot idle buffer while idle replenishment and emergency liquidity rescues are handled
+ * asynchronously by `KEEPER_ROLE` (`rebalanceYield`) and `DEFAULT_ADMIN_ROLE` (`setYieldStakeBps(0)`,
+ * `withdrawPrincipalToPortfolio`), bounded on L1 by `DelayedTransfers` and `AuctionMode`.
+ * `ExchangeMain` requires `DEFAULT_ADMIN_ROLE` on `PortfolioMain` to manage token and parameter updates.
  */
 
 // The code in this file is part of Dexalot project.
@@ -98,7 +98,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  Receive function to receive native tokens
      * @dev     If sender is the yieldAdapter or wrappedNative token, do not process as a deposit
-     *          since it is a withdrawal from the adapter or wrappedNative token
+     * since it is a withdrawal from the adapter or wrappedNative token
      */
     function _handleReceive() internal override {
         // Check wrappedNative first to avoid a cold SLOAD of yieldAdapter under 2,300-gas reentrancy (unwrap via transfer)
@@ -160,7 +160,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         // Tokens can't be used to swap gas by default
         _setBridgeParam(_details.symbol, _fee, _gasSwapRatio, _details.symbol == bytes32("ALOT"));
         if (_details.symbol != native) {
-            _checkNonZero(_details.tokenAddress);
+            UtilsLibrary.checkNonZero(_details.tokenAddress);
             IERC20MetadataUpgradeable assetIERC20 = IERC20MetadataUpgradeable(_details.tokenAddress);
             if (UtilsLibrary.stringToBytes32(assetIERC20.symbol()) != _details.symbol) {
                 revert PortfolioErrors.TokenSymbolMismatch();
@@ -174,12 +174,12 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
 
     /**
      * @notice  Removes the given token from the portfolio. Native token removal is allowed if only the wrapped
-     *          version of the token needs to be supported.
+     * version of the token needs to be supported.
      * @dev     Only callable by admin when the portfolio is paused. Verifies zero balance and zero staked
-     *          principal in `yieldAdapter` (and revokes any outstanding ERC-20 allowance) before removal.
-     *          Admin should harvest any accrued yield via `yieldAdapter.harvestYield(_symbol)` before
-     *          removing the token or replacing the adapter.
-     *          Always removes the token on this contract's local `chainId`.
+     * principal in `yieldAdapter` (and revokes any outstanding ERC-20 allowance) before removal.
+     * Admin should harvest any accrued yield via `yieldAdapter.harvestYield(_symbol)` before
+     * removing the token or replacing the adapter.
+     * Always removes the token on this contract's local `chainId`.
      * @param   _symbol  Symbol of the token
      * @param   _chainId  Unused chainId parameter (kept for interface compatibility; uses local `chainId`)
      */
@@ -226,7 +226,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  Deposits native gas tokens into the portfolio and bridges them to Dexalot L1 (subnet)
      * @dev     If `nativeDepositsRestricted` is true, wraps the incoming native deposit into `wrappedNative`
-     *          before bridging. Refunds any truncation dust back to `_from`.
+     * before bridging. Refunds any truncation dust back to `_from`.
      * @param   _from  Address of the depositor
      * @param   _bridge  Enum for bridge type
      */
@@ -237,7 +237,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         if (_from != msg.sender && msg.sender != address(this) && !hasRole(ON_BEHALF_ROLE, msg.sender)) {
             revert DexalotErrors.UnauthorizedSender(); // calls made by super.receive()
         }
-        if (_from == address(0)) revert DexalotErrors.ZeroAddress();
+        UtilsLibrary.checkNonZero(_from);
         TokenDetails storage tokenDetails = tokenDetailsMap[nativeDepositsRestricted ? wrappedNative : native];
         uint256 nativeBridgeFee = getNativeBridgeFee(_bridge);
         if (msg.value < nativeBridgeFee) revert PortfolioErrors.InsufficientNativeBridgeFee();
@@ -286,7 +286,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         if (_from != msg.sender && !hasRole(ON_BEHALF_ROLE, msg.sender)) {
             revert DexalotErrors.UnauthorizedSender();
         }
-        if (_from == address(0)) revert DexalotErrors.ZeroAddress();
+        UtilsLibrary.checkNonZero(_from);
         TokenDetails storage tokenDetails = tokenDetailsMap[_symbol];
         if (tokenDetails.symbol == bytes32(0)) revert DexalotErrors.TokenNotSupported();
         IERC20Upgradeable token = tokenMap[_symbol];
@@ -325,8 +325,8 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  Internal helper that validates deposit constraints and bridges the deposit to Dexalot L1
      * @dev     Leaves net deposited funds safely idle in `PortfolioMain`; periodic staking toward
-     *          `yieldStakeBps` is executed asynchronously by `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE`
-     *          via `yieldAdapter.rebalanceYield(_symbol)`.
+     * `yieldStakeBps` is executed asynchronously by `KEEPER_ROLE` / `DEFAULT_ADMIN_ROLE`
+     * via `yieldAdapter.rebalanceYield(_symbol)`.
      * @param   _from  Address credited on Dexalot L1
      * @param   _symbol  Symbol of the deposited token
      * @param   _quantity  Deposit amount in local token decimals
@@ -364,7 +364,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
                 Tx.DEPOSIT,
                 UtilsLibrary.addressToBytes32(_from),
                 _symbol,
-                _scaleQuantity(_quantity, _fromDecimals, _toDecimals),
+                UtilsLibrary.scaleQuantity(_quantity, _fromDecimals, _toDecimals),
                 block.timestamp,
                 bytes18(0)
             ),
@@ -375,27 +375,27 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice Ensures `PortfolioMain` holds sufficient user liquidity for an outgoing withdrawal
      * @dev DESIGN CHOICE — Strict FIFO Idle-First Waterfall (No Synchronous Impaired-Pool Pro-Rata):
-     *      Excludes `bridgeFeeCollected[_symbol]` from idle user liquidity and settles withdrawals strictly
-     *      from `idle` first, calling `yieldAdapter.onWithdraw` only for mandatory `shortfall = _quantity - idle`:
-     *      - Idle fast path (`_quantity <= idle`): returns immediately with zero external calls, zero
-     *        `yieldAdapter` SLOADs, and zero exposure to external lending-pool reverts, spot-liquidity
-     *        flash-loan manipulation, or permissionless relayer gas-starvation vectors.
-     *      - Mandatory shortfall path (`_quantity > idle`): calls `yieldAdapter.onWithdraw(tokenAddr, shortfall)`
-     *        directly with full available gas (no `try/catch` or `reserveGas` heuristics). If relayer gas is
-     *        under-provisioned or external pool cash is temporarily below `shortfall`, the transaction reverts
-     *        cleanly so the cross-chain withdrawal message remains unconsumed on the bridge for retry once
-     *        liquidity is restored.
-     *      - Operational impairment management: As a 1:1 custody vault (not a floating-NAV share vault),
-     *        allowing `_quantity <= idle` withdrawals to consume the hot buffer during external pool
-     *        utilization spikes is an intentional trade-off for deterministic cross-chain liveness and
-     *        simplicity. Buffer replenishment and shared-pool liquidity rescues are executed asynchronously
-     *        in dedicated host-chain transactions via `KEEPER_ROLE` (`rebalanceYield`) and `DEFAULT_ADMIN_ROLE`
-     *        (`setYieldStakeBps(0)`, `pause`, `withdrawPrincipalToPortfolio`), paired with Dexalot L1
-     *        `DelayedTransfers` thresholds/volume caps and `AuctionMode`.
-     *      - Rounding-dust reconciliation: reverts with `YieldWithdrawalShortfall` if `shortfall - withdrawn`
-     *        exceeds `UtilsLibrary.maxRoundingDust(decimals)`. Within tolerance, covers the rounding dust from
-     *        `bridgeFeeCollected[_symbol]` first (pre-seedable via `fundBridgeFeeBuffer`) so users receive
-     *        100% payout, deducting only any uncovered remainder from `actualQuantity`.
+     * Excludes `bridgeFeeCollected[_symbol]` from idle user liquidity and settles withdrawals strictly
+     * from `idle` first, calling `yieldAdapter.onWithdraw` only for mandatory `shortfall = _quantity - idle`:
+     * - Idle fast path (`_quantity <= idle`): returns immediately with zero external calls, zero
+     * `yieldAdapter` SLOADs, and zero exposure to external lending-pool reverts, spot-liquidity
+     * flash-loan manipulation, or permissionless relayer gas-starvation vectors.
+     * - Mandatory shortfall path (`_quantity > idle`): calls `yieldAdapter.onWithdraw(tokenAddr, shortfall)`
+     * directly with full available gas (no `try/catch` or `reserveGas` heuristics). If relayer gas is
+     * under-provisioned or external pool cash is temporarily below `shortfall`, the transaction reverts
+     * cleanly so the cross-chain withdrawal message remains unconsumed on the bridge for retry once
+     * liquidity is restored.
+     * - Operational impairment management: As a 1:1 custody vault (not a floating-NAV share vault),
+     * allowing `_quantity <= idle` withdrawals to consume the hot buffer during external pool
+     * utilization spikes is an intentional trade-off for deterministic cross-chain liveness and
+     * simplicity. Buffer replenishment and shared-pool liquidity rescues are executed asynchronously
+     * in dedicated host-chain transactions via `KEEPER_ROLE` (`rebalanceYield`) and `DEFAULT_ADMIN_ROLE`
+     * (`setYieldStakeBps(0)`, `pause`, `withdrawPrincipalToPortfolio`), paired with Dexalot L1
+     * `DelayedTransfers` thresholds/volume caps and `AuctionMode`.
+     * - Rounding-dust reconciliation: reverts with `YieldWithdrawalShortfall` if `shortfall - withdrawn`
+     * exceeds `UtilsLibrary.maxRoundingDust(decimals)`. Within tolerance, covers the rounding dust from
+     * `bridgeFeeCollected[_symbol]` first (pre-seedable via `fundBridgeFeeBuffer`) so users receive
+     * 100% payout, deducting only any uncovered remainder from `actualQuantity`.
      * @param _symbol Symbol of the token being withdrawn
      * @param _quantity Requested withdrawal amount
      * @return actualQuantity Effective payout amount after accounting for any uncovered rounding dust
@@ -448,10 +448,10 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  Sets the bridge provider fee & gasSwapRatio per ALOT for the given token and usedForGasSwap flag
      * @dev     Called by PortfolioSub.initialize() as well as setBridgeParam().
-     *          We can never set a token gasSwapRatio to 0 in the mainnet.
-     *          Because we want users to deposit more than what's going to be swapped out for them to end up
-     *          with a portion of their token in their Dexalot L1(subnet) portfolio after the swap, `gasSwapRatio`
-     *          is updated daily with an offchain app using current market prices (except ALOT which is always 1:1).
+     * We can never set a token gasSwapRatio to 0 in the mainnet.
+     * Because we want users to deposit more than what's going to be swapped out for them to end up
+     * with a portion of their token in their Dexalot L1(subnet) portfolio after the swap, `gasSwapRatio`
+     * is updated daily with an offchain app using current market prices (except ALOT which is always 1:1).
      * @param   _symbol  Symbol of the token
      * @param   _fee  Fee to be set
      * @param   _gasSwapRatio  Amount of token to swap per ALOT. Used to control min deposit amount in the mainnet
@@ -546,10 +546,10 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     ) external override nonReentrant onlyRole(PORTFOLIO_BRIDGE_ROLE) {
         if (_xfer.transaction == Tx.WITHDRAW) {
             address trader = UtilsLibrary.bytes32ToAddress(_xfer.trader);
-            if (trader == address(0)) revert DexalotErrors.ZeroAddress();
-            if (_xfer.quantity == 0) revert DexalotErrors.ZeroAmount();
+            UtilsLibrary.checkNonZero(trader);
+            UtilsLibrary.checkNonZeroAmount(_xfer.quantity);
             TokenDetails storage tokenDetails = tokenDetailsMap[_xfer.symbol];
-            uint256 quantity = _scaleQuantity(_xfer.quantity, tokenDetails.l1Decimals, tokenDetails.decimals);
+            uint256 quantity = UtilsLibrary.scaleQuantity(_xfer.quantity, tokenDetails.l1Decimals, tokenDetails.decimals);
 
             quantity = _ensureLiquidity(_xfer.symbol, quantity);
 
@@ -625,9 +625,9 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice Sets or updates the YieldAdapter address
      * @dev Only callable by DEFAULT_ADMIN_ROLE. Before replacing an active adapter, admins should
-     *      call `setYieldStakeBps(symbol, 0)` for all staked tokens to revoke ERC-20 allowances,
-     *      harvest accrued interest via `harvestYield`, and withdraw principal via
-     *      `withdrawPrincipalToPortfolio` (enforced by `hasStakedPrincipal()`).
+     * call `setYieldStakeBps(symbol, 0)` for all staked tokens to revoke ERC-20 allowances,
+     * harvest accrued interest via `harvestYield`, and withdraw principal via
+     * `withdrawPrincipalToPortfolio` (enforced by `hasStakedPrincipal()`).
      * @param _yieldAdapter Address of the YieldAdapter (or address(0) to disable)
      */
     function setYieldAdapter(address _yieldAdapter) external onlyRole(DEFAULT_ADMIN_ROLE) {
@@ -645,8 +645,8 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice Sets the target yield-staking allocation in basis points for a supported token
      * @dev Grants infinite approval (`type(uint256).max`) to `yieldAdapter` when `_yieldStakeBps > 0`
-     *      for non-native tokens (used by `yieldAdapter.rebalanceYield`), or revokes approval to `0`
-     *      when `_yieldStakeBps == 0`.
+     * for non-native tokens (used by `yieldAdapter.rebalanceYield`), or revokes approval to `0`
+     * when `_yieldStakeBps == 0`.
      * @param _symbol Token symbol
      * @param _yieldStakeBps Target allocation in basis points (`0`–`10000`)
      */
@@ -683,7 +683,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice Receives harvested yield from `yieldAdapter` and credits it to `bridgeFeeCollected`
      * @dev Only callable by the configured `yieldAdapter`. Yield can later be withdrawn by admin
-     *      via `collectBridgeFees`.
+     * via `collectBridgeFees`.
      * @param _symbol Symbol of the token (including native)
      * @param _amount Amount of yield credited
      */
@@ -694,9 +694,9 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice Allows `DEFAULT_ADMIN_ROLE` to seed or top up `bridgeFeeCollected[_symbol]` directly
      * @dev Pre-funding a tiny reserve buffer (e.g., $1 of USDC or 0.001 native/WETH) on zero-fee
-     *      markets or after `collectBridgeFees` guarantees `bridgeFeeCollected[_symbol] >= dust`
-     *      so users always receive 100% of `_quantity` on terminal lending-pool exits.
-     *      Topped-up funds remain owned by admin and withdrawable anytime via `collectBridgeFees`.
+     * markets or after `collectBridgeFees` guarantees `bridgeFeeCollected[_symbol] >= dust`
+     * so users always receive 100% of `_quantity` on terminal lending-pool exits.
+     * Topped-up funds remain owned by admin and withdrawable anytime via `collectBridgeFees`.
      * @param _symbol Symbol of the token (including native)
      * @param _amount Amount of tokens to add to `bridgeFeeCollected[_symbol]`
      */
@@ -758,20 +758,4 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         emit PortfolioUpdated(transaction, _trader, _symbol, _quantity, _feeCharged, 0, 0, _trader);
     }
 
-    /**
-     * @notice  Scales a token quantity between `_fromDecimals` and `_toDecimals`
-     * @param   _quantity  Amount to scale
-     * @param   _fromDecimals  Source decimal precision
-     * @param   _toDecimals  Target decimal precision
-     * @return  uint256  Scaled token quantity
-     */
-    function _scaleQuantity(uint256 _quantity, uint8 _fromDecimals, uint8 _toDecimals) private pure returns (uint256) {
-        if (_fromDecimals == _toDecimals) {
-            return _quantity;
-        }
-        if (_fromDecimals > _toDecimals) {
-            return _quantity / (10 ** (_fromDecimals - _toDecimals));
-        }
-        return _quantity * (10 ** (_toDecimals - _fromDecimals));
-    }
 }

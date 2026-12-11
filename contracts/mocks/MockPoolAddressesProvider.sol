@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
 
-import "../interfaces/IPoolAddressesProvider.sol";
+import "../interfaces/IAaveV3Interfaces.sol";
 
 /**
  * @title MockPoolAddressesProvider
- * @notice Simulates Aave V3 PoolAddressesProvider for testing AaveAdapter initialization
+ * @notice Simulates Aave V3 PoolAddressesProvider for testing AaveYieldAdapter initialization
  */
 contract MockPoolAddressesProvider is IPoolAddressesProvider {
     address private _pool;

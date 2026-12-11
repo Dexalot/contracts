@@ -3,8 +3,7 @@ pragma solidity 0.8.30;
 
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
-import "../interfaces/IAaveV3Pool.sol";
-import "../interfaces/IAaveRewardsController.sol";
+import "../interfaces/IAaveV3Interfaces.sol";
 import "./MockToken.sol";
 
 contract MockAToken is MockToken {
@@ -77,6 +76,13 @@ contract MockAaveV3Pool is IAaveV3Pool {
     function withdraw(address asset, uint256 amount, address to) external override returns (uint256) {
         address aToken = reserveATokens[asset];
         require(aToken != address(0), "MockAaveV3Pool: unsupported asset");
+
+        uint256 userBal = IERC20(aToken).balanceOf(msg.sender);
+        if (amount == type(uint256).max) {
+            MockToken(aToken).burn(msg.sender, userBal);
+            IERC20(asset).safeTransferFrom(aToken, to, userBal);
+            return userBal;
+        }
 
         MockToken(aToken).burn(msg.sender, amount + burnExtraOnWithdraw[asset]);
         IERC20(asset).safeTransferFrom(aToken, to, amount);

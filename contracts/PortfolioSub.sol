@@ -1009,7 +1009,7 @@ contract PortfolioSub is Portfolio, IPortfolioSub {
      * @notice  Shared helper to validate a non-zero address and emit `AddressSet`
      */
     function _setAddress(string memory _action, address _oldAddr, address _newAddr) private {
-        _checkNonZero(_newAddr);
+        UtilsLibrary.checkNonZero(_newAddr);
         emit AddressSet("PORTFOLIO", _action, _oldAddr, _newAddr);
     }
 

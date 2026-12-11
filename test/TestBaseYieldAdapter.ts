@@ -194,10 +194,10 @@ describe("BaseYieldAdapter", () => {
 
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
 
-        // Verify base `supportsNative() == false` on ERC-20-only AaveAdapter AND hit `if (!supportsNative())` revert in BaseYieldAdapter.rebalanceYield
+        // Verify base `supportsNative() == false` on ERC-20-only AaveYieldAdapter AND hit `if (!supportsNative())` revert in BaseYieldAdapter.rebalanceYield
         const mc = await f.deployCompleteMultiChainPortfolio(true);
         const arbPm = mc.portfolioArb.portfolioMain;
-        const arbAdapter = mc.portfolioArb.aaveAdapter!;
+        const arbAdapter = mc.portfolioArb.aaveYieldAdapter!;
         const ETH = Utils.fromUtf8("ETH");
         expect(await arbAdapter.supportsNative()).to.be.false;
         expect(await avalancheYieldAdapter.supportsNative()).to.be.true;
@@ -212,10 +212,14 @@ describe("BaseYieldAdapter", () => {
         for (let slot = 0; slot <= 320; slot++) {
             const key = ethers.utils.solidityKeccak256(["uint256", "uint256"], [ethers.constants.AddressZero, slot]);
             const orig = await ethers.provider.getStorageAt(arbAdapter.address, key);
+            const packedRoute = ethers.utils.hexZeroPad(
+                BigNumber.from(dummyAToken).shl(8).or(1).toHexString(),
+                32
+            );
             await ethers.provider.send("hardhat_setStorageAt", [
                 arbAdapter.address,
                 key,
-                ethers.utils.hexZeroPad(dummyAToken, 32),
+                packedRoute,
             ]);
             if (await arbAdapter.isTokenSupported(ethers.constants.AddressZero)) {
                 debugLog("2.6 Patched tokenToAToken[address(0)] at slot:", slot, "-> calling rebalanceYield(ETH) on ERC-20-only adapter");
@@ -227,7 +231,7 @@ describe("BaseYieldAdapter", () => {
             }
             await ethers.provider.send("hardhat_setStorageAt", [arbAdapter.address, key, orig]);
         }
-        debugLog("2.7 Verified supportsNative(): AaveAdapter=false (reverted TokenNotSupported), AvalancheYieldAdapter=true");
+        debugLog("2.7 Verified supportsNative(): AaveYieldAdapter=false (reverted TokenNotSupported), AvalancheYieldAdapter=true");
     });
 
     it("Should handle unsupported tokens, native restriction, unlisted symbol, and reservedFees >= totalIdle in rebalanceYield and harvestYield", async () => {
@@ -729,14 +733,14 @@ describe("BaseYieldAdapter", () => {
         // 4. harvestYield post-withdraw principal guard (`getTotalUnderlying(tokenAddr) < principal`) on Aave WETH
         const mc = await f.deployCompleteMultiChainPortfolio(true);
         const portfolioArb = mc.portfolioArb.portfolioMain;
-        const aaveAdapter = mc.portfolioArb.aaveAdapter!;
+        const aaveYieldAdapter = mc.portfolioArb.aaveYieldAdapter!;
         const mockAavePool = mc.portfolioArb.mockAavePool!;
         const weth = mc.portfolioArb.wrappedNative!;
         const WETH = Utils.fromUtf8("WETH");
 
         await portfolioArb.setYieldStakeBps(WETH, 8000);
         await f.depositNative(portfolioArb, trader1, "100");
-        await aaveAdapter.rebalanceYield(WETH);
+        await aaveYieldAdapter.rebalanceYield(WETH);
         const aWethAddr = (await mockAavePool.getReserveData(weth.address)).aTokenAddress;
         const aWeth = await ethers.getContractAt("MockToken", aWethAddr);
 
@@ -745,36 +749,36 @@ describe("BaseYieldAdapter", () => {
         await ethers.provider.send("hardhat_impersonateAccount", [mockAavePool.address]);
         const poolSigner = await ethers.getSigner(mockAavePool.address);
         await f.setHardhatBalance(poolSigner, Utils.toWei("1"));
-        await aWeth.connect(poolSigner).mint(aaveAdapter.address, 5);
+        await aWeth.connect(poolSigner).mint(aaveYieldAdapter.address, 5);
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [mockAavePool.address]);
 
         debugLog(
             "10.4 BEFORE harvest (Aave WETH) -> principal:",
-            fmt(await aaveAdapter.principalStaked(weth.address)),
+            fmt(await aaveYieldAdapter.principalStaked(weth.address)),
             "| totalUnderlying:",
-            fmt(await aaveAdapter.callStatic.getTotalUnderlying(weth.address)),
+            fmt(await aaveYieldAdapter.callStatic.getTotalUnderlying(weth.address)),
             "| burnExtra: 2 wei"
         );
         // Verify Aave V3 paused reserve returns 0 available liquidity (AAVE_V3_PAUSED_MASK)
-        expect(await aaveAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
+        expect(await aaveYieldAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
         await (mockAavePool as any).setReservePaused(weth.address, true);
-        expect(await aaveAdapter.getAvailableLiquidity(weth.address)).to.equal(0);
+        expect(await aaveYieldAdapter.getAvailableLiquidity(weth.address)).to.equal(0);
         await (mockAavePool as any).setReservePaused(weth.address, false);
-        expect(await aaveAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
+        expect(await aaveYieldAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
 
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 2);
-        await expect(aaveAdapter.harvestYield(WETH))
-            .to.be.revertedWithCustomError(aaveAdapter, "NoYieldAvailable");
+        await expect(aaveYieldAdapter.harvestYield(WETH))
+            .to.be.revertedWithCustomError(aaveYieldAdapter, "NoYieldAvailable");
         debugLog("10.5 AFTER harvest -> reverted with NoYieldAvailable (post-withdraw underlying < principal)");
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 0);
 
         // 5. Paused `withdrawPrincipalToPortfolio` liquidity cap on Aave V3:
         //    5a. `liq == 0` (Aave reserve paused -> getAvailableLiquidity == 0) returns 0 cleanly while adapter is paused
-        await aaveAdapter.pause();
+        await aaveYieldAdapter.pause();
         await (mockAavePool as any).setReservePaused(weth.address, true);
-        expect(await aaveAdapter.callStatic.withdrawPrincipalToPortfolio(weth.address)).to.equal(0);
-        await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
-        expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
+        expect(await aaveYieldAdapter.callStatic.withdrawPrincipalToPortfolio(weth.address)).to.equal(0);
+        await aaveYieldAdapter.withdrawPrincipalToPortfolio(weth.address);
+        expect(await aaveYieldAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("80"));
         await (mockAavePool as any).setReservePaused(weth.address, false);
 
         //    5b. Partial Aave V3 liquidity (`0 < liq (30 WETH) < principal (80 WETH)`) rescues 30 WETH while paused
@@ -787,14 +791,14 @@ describe("BaseYieldAdapter", () => {
         await f.setHardhatBalance(aTokenSigner, BigNumber.from(0));
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [aWeth.address]);
 
-        await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
-        expect(await aaveAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("50"));
+        await aaveYieldAdapter.withdrawPrincipalToPortfolio(weth.address);
+        expect(await aaveYieldAdapter.principalStaked(weth.address)).to.equal(Utils.toWei("50"));
 
         //    5c. Restore drained cash and finish unwinding remaining 50 WETH while paused
         await weth.connect(owner).transfer(aWeth.address, drainAmt);
-        await aaveAdapter.withdrawPrincipalToPortfolio(weth.address);
-        expect(await aaveAdapter.principalStaked(weth.address)).to.equal(0);
-        await aaveAdapter.unpause();
+        await aaveYieldAdapter.withdrawPrincipalToPortfolio(weth.address);
+        expect(await aaveYieldAdapter.principalStaked(weth.address)).to.equal(0);
+        await aaveYieldAdapter.unpause();
         debugLog("10.6 Verified paused withdrawPrincipalToPortfolio (liq==0, partial liq=30, and full unwind)");
     });
     it("Should cover all remaining non-reentrant branches across BaseYieldAdapter, AvalancheYieldAdapter, and AaveV4Logic", async () => {
@@ -1041,5 +1045,15 @@ describe("BaseYieldAdapter", () => {
         await expect(avalancheYieldAdapter.disableTokenRoute(usdt.address)).to.not.be.reverted;
         expect(await avalancheYieldAdapter.hasStakedPrincipal()).to.be.false;
         await expect(portfolioMain.setYieldAdapter(ethers.constants.AddressZero)).to.not.be.reverted;
+    });
+
+    it("Should enforce sweepToken access control and zero-address guards on BaseYieldAdapter", async () => {
+        const airdrop = await f.deployMockToken("AIR", 18);
+        await expect(avalancheYieldAdapter.connect(trader1).sweepToken(airdrop.address, treasurySafe.address))
+            .to.be.reverted;
+        await expect(avalancheYieldAdapter.sweepToken(ethers.constants.AddressZero, treasurySafe.address))
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "ZeroAddress");
+        await expect(avalancheYieldAdapter.sweepToken(airdrop.address, ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(avalancheYieldAdapter, "ZeroAddress");
     });
 });

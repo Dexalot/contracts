@@ -925,7 +925,7 @@ describe("Portfolio Main", () => {
                 const routeCheck = await avalancheYieldAdapter.tokenRoutes(usdt.address);
                 if (v0.toLowerCase().includes(routeCheck.target.toLowerCase().slice(2))) {
                     const packed = ethers.utils.hexZeroPad(
-                        BigNumber.from(portfolioSub.address).shl(8).or(1).toHexString(),
+                        BigNumber.from(portfolioSub.address).shl(8).or(routeCheck.venue).toHexString(),
                         32
                     );
                     await ethers.provider.send("hardhat_setStorageAt", [avalancheYieldAdapter.address, baseKey, packed]);

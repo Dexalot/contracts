@@ -1,7 +1,18 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.30;
 
-import "./IAaveV4Hub.sol";
+/**
+ * @title IAaveV4Hub
+ * @notice Minimal canonical Aave V4 IHubBase interface for querying available asset liquidity
+ */
+interface IAaveV4Hub {
+    /**
+     * @notice Returns the unborrowed liquid cash currently held by the Hub for `assetId`
+     * @param assetId Hub asset identifier associated with a Spoke reserve
+     * @return uint256 Available underlying liquidity in the Hub
+     */
+    function getAssetLiquidity(uint256 assetId) external view returns (uint256);
+}
 
 /**
  * @title IAaveV4Spoke
@@ -9,7 +20,7 @@ import "./IAaveV4Hub.sol";
  */
 interface IAaveV4Spoke {
     /// @dev Matches canonical Aave V4 `ISpoke.Reserve` ABI layout (`ReserveFlags` is `uint8` bitmask:
-    ///      bit 0 = paused, bit 1 = frozen, bit 2 = borrowable, bit 3 = liquidatable, bit 4 = receiveSharesEnabled)
+    /// bit 0 = paused, bit 1 = frozen, bit 2 = borrowable, bit 3 = liquidatable, bit 4 = receiveSharesEnabled)
     struct Reserve {
         address underlying;
         IAaveV4Hub hub;

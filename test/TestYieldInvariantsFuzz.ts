@@ -16,10 +16,11 @@ import { BigNumber, Contract } from "ethers";
 /**
  * Idea #4: Seeded Stateful Property / Invariant Fuzz Monkey (`TestYieldInvariantsFuzz.ts`)
  *
- * Exercises randomized multi-step state-machine transitions across all 3 lending protocol adapters:
- *   1) Avalanche C-Chain (`AvalancheYieldAdapter` -> BENQI `qiAVAX` native + `qiUSDC` 6-decimal ERC-20)
- *   2) Arbitrum One      (`AaveAdapter`           -> Aave V3 `aWETH` 18-decimal ERC-20)
- *   3) Base              (`AaveV4Adapter`         -> Aave V4 `Spoke`/`Hub` `WETHB` 18-decimal ERC-20)
+ * Exercises randomized multi-step state-machine transitions across all unified yield adapters & protocols:
+ *   1) Avalanche C-Chain (`AvalancheYieldAdapter` -> BENQI `qiAVAX` native 18d + `qiUSDC` 6d ERC-20)
+ *   2) Arbitrum & Base   (`AaveYieldAdapter`      -> Arbitrum `WETH` 18d on Aave V3 + `USDT` 6d on Aave V4; Base `WETHB` 18d on Aave V4)
+ *   3) Avalanche Tri-Venue (`AvalancheYieldAdapter` -> 3 tokens across ALL 3 protocols simultaneously:
+ *                           Native `AVAX` 18d wrap/unwrap on Aave V4 + `USDT` 6d on Aave V3 + `USDC` 6d on BENQI)
  *
  * Environment knobs:
  *   FUZZ_SEED=20261204   Deterministic PRNG seed (logged on start & printed on any failure for 1-cmd replay).
@@ -403,7 +404,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         }
     });
 
-    it("Campaign 2: Multi-Chain Aave V3 (Arbitrum WETH) + Aave V4 (Base WETHB) randomized lifecycle & full exit", async () => {
+    it("Campaign 2: Unified AaveYieldAdapter — Arbitrum Dual-Protocol (WETH 18d on Aave V3 + USDT 6d on Aave V4) & Base (WETHB 18d on Aave V4)", async () => {
         const campaignSeed = DEFAULT_SEED + 1;
         const rng = new SeededRng(campaignSeed);
         const history: string[] = [];
@@ -413,96 +414,115 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         const portfolioSub = mc.portfolioSub;
         const inventoryManager = mc.inventoryManager;
 
-        // Arbitrum (Aave V3)
+        // 1) Arbitrum One: Unified AaveYieldAdapter (V3 + V4 simultaneous)
         const portfolioArb = mc.portfolioArb.portfolioMain;
-        const aaveV3Adapter = mc.portfolioArb.aaveAdapter!;
-        const mockAavePool = mc.portfolioArb.mockAavePool!;
-        const wethArb = mc.portfolioArb.wrappedNative!;
         const WETH = Utils.fromUtf8("WETH");
         const ETH = Utils.fromUtf8("ETH");
+        const USDT = Utils.fromUtf8("USDT");
+
+        await portfolioArb.setYieldStakeBps(WETH, 0);
+        const arbUnified = await f.deployAaveYieldAdapter(mc.portfolioArb, {
+            enableV3: true,
+            enableV4: true,
+            defaultWethVenue: "V3",
+        });
+        const arbAdapter = arbUnified.aaveYieldAdapter;
+        const arbV3Pool = arbUnified.mockAavePool!;
+        const arbV4Hub = arbUnified.mockAaveV4Hub!;
+        const arbV4Spoke = arbUnified.mockAaveV4Spoke!;
+        const wethArb = arbUnified.weth;
+
+        await portfolioArb.setBridgeParam(WETH, 0, Utils.toWei("0.01"), false);
         await portfolioArb.setYieldStakeBps(WETH, 8000);
-        const aWethAddr = (await mockAavePool.getReserveData(wethArb.address)).aTokenAddress;
+        const aWethAddr = (await arbV3Pool.getReserveData(wethArb.address)).aTokenAddress;
         const aWeth = await ethers.getContractAt("MockToken", aWethAddr);
 
-        // Base (Aave V4) — deploy MockAaveV4Hub + Spoke + AaveV4Adapter if not pre-wired on portfolioBase
+        // Add 6-decimal USDT on Arbitrum routed to Aave V4 Spoke/Hub on the SAME AaveYieldAdapter
+        const usdtArb = await f.deployMockToken("USDT", 6);
+        await f.addToken(portfolioArb, portfolioSub, usdtArb, 0.5, 0, true, 0, "USDT");
+        await arbV4Spoke.initReserve(usdtArb.address);
+        await arbAdapter.setAaveV4Token(usdtArb.address);
+        await portfolioArb.setYieldStakeBps(USDT, 8000);
+
+        for (const signer of [trader1, trader2, owner]) {
+            await usdtArb.mint(signer.address, Utils.parseUnits("1000000", 6));
+            await usdtArb.connect(signer).approve(portfolioArb.address, ethers.constants.MaxUint256);
+        }
+        await usdtArb.connect(owner).approve(arbV4Spoke.address, ethers.constants.MaxUint256);
+
+        // 2) Base: Unified AaveYieldAdapter (V4-only deployment mode)
         const portfolioBase = mc.portfolioBase.portfolioMain;
-        const wethBase = mc.portfolioBase.wrappedNative!;
         const WETHB = Utils.fromUtf8("WETHB");
         const ETHB = Utils.fromUtf8("ETHB");
 
-        let aaveV4Adapter: Contract = (mc.portfolioBase as any).aaveV4Adapter;
-        let mockHub: Contract = (mc.portfolioBase as any).mockAaveV4Hub;
-        let mockSpoke: Contract = (mc.portfolioBase as any).mockAaveV4Spoke;
-
-        if (!aaveV4Adapter) {
-            const HubFactory = await ethers.getContractFactory("MockAaveV4Hub");
-            mockHub = await HubFactory.deploy();
-            await mockHub.deployed();
-
-            const SpokeFactory = await ethers.getContractFactory("MockAaveV4Spoke");
-            mockSpoke = await SpokeFactory.deploy(mockHub.address);
-            await mockSpoke.deployed();
-            await mockSpoke.initReserve(wethBase.address);
-
-            const { upgrades } = require("hardhat");
-            const V4Factory = await ethers.getContractFactory("AaveV4Adapter");
-            aaveV4Adapter = await upgrades.deployProxy(V4Factory, [portfolioBase.address, mockSpoke.address], {
-                kind: "transparent",
-            });
-            await aaveV4Adapter.deployed();
-            await aaveV4Adapter.setSupportedToken(wethBase.address, true);
-
-            const curBaseAdapter = await portfolioBase.yieldAdapter();
-            if (curBaseAdapter !== ethers.constants.AddressZero) {
-                const oldAd = await ethers.getContractAt("BaseYieldAdapter", curBaseAdapter);
-                await oldAd.withdrawPrincipalToPortfolio(wethBase.address);
-            }
-            await portfolioBase.setYieldAdapter(aaveV4Adapter.address);
-        }
+        await portfolioBase.setYieldStakeBps(WETHB, 0);
+        const baseUnified = await f.deployAaveYieldAdapter(mc.portfolioBase, {
+            enableV3: false,
+            enableV4: true,
+            defaultWethVenue: "V4",
+        });
+        const baseAdapter = baseUnified.aaveYieldAdapter;
+        const baseV4Hub = baseUnified.mockAaveV4Hub!;
+        const baseV4Spoke = baseUnified.mockAaveV4Spoke!;
+        const wethBase = baseUnified.weth;
+        await portfolioBase.setBridgeParam(WETHB, 0, Utils.toWei("0.01"), false);
         await portfolioBase.setYieldStakeBps(WETHB, 8000);
 
         activeDeployments = [
             {
-                label: "ARB-AAVE-V3",
+                label: "ARB-UNIFIED-V3-V4",
                 portfolioMain: portfolioArb,
                 inventoryManager,
-                yieldAdapter: aaveV3Adapter,
+                yieldAdapter: arbAdapter,
                 chainListOrgId: arbitrumChain.chainListOrgId,
             },
             {
-                label: "BASE-AAVE-V4",
+                label: "BASE-UNIFIED-V4",
                 portfolioMain: portfolioBase,
                 inventoryManager,
-                yieldAdapter: aaveV4Adapter,
+                yieldAdapter: baseAdapter,
                 chainListOrgId: baseChain.chainListOrgId,
             },
         ];
 
+        const usdtArbAssetId = await arbV4Hub.tokenToAssetId(usdtArb.address);
+        const wethBaseAssetId = await baseV4Hub.tokenToAssetId(wethBase.address);
+
         let withheldArbWeth = BigNumber.from(0);
+        let withheldArbUsdt = BigNumber.from(0);
         let withheldBaseWeth = BigNumber.from(0);
-        const wethBaseAssetId = await mockHub.tokenToAssetId(wethBase.address);
+
+        type Campaign2Leg = "ARB_WETH_V3" | "ARB_USDT_V4" | "BASE_WETHB_V4";
+        const LEG_WEIGHTS: Array<{ weight: number; value: Campaign2Leg }> = [
+            { weight: 38, value: "ARB_WETH_V3" },
+            { weight: 34, value: "ARB_USDT_V4" },
+            { weight: 28, value: "BASE_WETHB_V4" },
+        ];
 
         console.log(
-            `    [Fuzz Campaign 2 :: Aave V3 (Arb) + Aave V4 (Base)] seed=${campaignSeed}, steps=${STEPS_PER_CAMPAIGN}`
+            `    [Fuzz Campaign 2 :: Unified AaveYieldAdapter — Arb(WETH:V3 + USDT:V4) & Base(WETHB:V4)] seed=${campaignSeed}, steps=${STEPS_PER_CAMPAIGN}`
         );
 
         for (let step = 1; step <= STEPS_PER_CAMPAIGN; step++) {
-            const useArb = rng.nextFloat() < 0.5;
-            const pm = useArb ? portfolioArb : portfolioBase;
-            const adapter = useArb ? aaveV3Adapter : aaveV4Adapter;
-            const weth = useArb ? wethArb : wethBase;
-            const hostSym = useArb ? WETH : WETHB;
-            const subSym = useArb ? ETH : ETHB;
-            const chainId = useArb ? arbitrumChain.chainListOrgId : baseChain.chainListOrgId;
-            const symTag = useArb ? "ARB:WETH" : "BASE:WETHB";
-            const symbolId = Utils.fromUtf8(`${useArb ? "WETH" : "WETHB"}${chainId}`);
+            const leg = rng.weightedPick(LEG_WEIGHTS);
+            const isArbWeth = leg === "ARB_WETH_V3";
+            const isArbUsdt = leg === "ARB_USDT_V4";
+            const pm = isArbWeth || isArbUsdt ? portfolioArb : portfolioBase;
+            const adapter = isArbWeth || isArbUsdt ? arbAdapter : baseAdapter;
+            const token = isArbWeth ? wethArb : isArbUsdt ? usdtArb : wethBase;
+            const decimals = isArbUsdt ? 6 : 18;
+            const hostSym = isArbWeth ? WETH : isArbUsdt ? USDT : WETHB;
+            const subSym = isArbWeth ? ETH : isArbUsdt ? USDT : ETHB;
+            const chainId = isArbWeth || isArbUsdt ? arbitrumChain.chainListOrgId : baseChain.chainListOrgId;
+            const symTag = isArbWeth ? "ARB:WETH(V3)" : isArbUsdt ? "ARB:USDT(V4)" : "BASE:WETHB(V4)";
+            const symbolId = Utils.fromUtf8(`${isArbWeth ? "WETH" : isArbUsdt ? "USDT" : "WETHB"}${chainId}`);
 
             const trader = rng.pick([trader1, trader2]);
             const traderTag = trader.address === trader1.address ? "T1" : "T2";
             const action = rng.weightedPick(ACTION_WEIGHTS);
 
             const ctx: AuditAssetContext = {
-                suite: `Fuzz-AaveV3V4(seed=${campaignSeed})`,
+                suite: `Fuzz-UnifiedAave(seed=${campaignSeed})`,
                 portfolioMain: pm,
                 portfolioSub,
                 inventoryManager,
@@ -510,46 +530,54 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 hostSymbol: hostSym,
                 subSymbol: subSym,
                 symbolId,
-                underlyingAddress: weth.address,
-                decimals: 18,
-                l1Decimals: 18,
+                underlyingAddress: token.address,
+                decimals,
+                l1Decimals: decimals,
                 trader: trader.address,
             };
 
             let desc = `S${step}[${symTag}:${action}]`;
 
             if (action === "DEPOSIT") {
-                const amt = rng.nextInt(2, 30);
-                desc += ` ${traderTag} deposits ${amt} native -> wrapped`;
-                await auditStep(desc, ctx, () => f.depositNative(pm, trader, String(amt)));
+                const amt = isArbUsdt ? rng.nextInt(5, 100) : rng.nextInt(2, 30);
+                desc += ` ${traderTag} deposits ${amt}`;
+                await auditStep(desc, ctx, () =>
+                    isArbUsdt
+                        ? f.depositToken(pm, trader, usdtArb, 6, USDT, String(amt))
+                        : f.depositNative(pm, trader, String(amt))
+                );
             } else if (action === "WITHDRAW_SMALL_IDLE" || action === "WITHDRAW_LARGE_SHORTFALL") {
                 const subAvail = (await portfolioSub.getBalance(trader.address, subSym)).available;
                 const invAvail = await inventoryManager.get(subSym, symbolId);
                 const maxRedeemableOnChain = subAvail.lt(invAvail) ? subAvail : invAvail;
+                const minThreshold = isArbUsdt ? Utils.parseUnits("2", 6) : Utils.toWei("0.5");
 
-                if (maxRedeemableOnChain.lte(Utils.toWei("0.5"))) {
-                    const amt = rng.nextInt(5, 25);
+                if (maxRedeemableOnChain.lte(minThreshold)) {
+                    const amt = isArbUsdt ? rng.nextInt(10, 60) : rng.nextInt(5, 25);
                     desc = `S${step}[${symTag}:DEPOSIT_SEED] ${traderTag} deposits ${amt}`;
-                    await auditStep(desc, ctx, () => f.depositNative(pm, trader, String(amt)));
+                    await auditStep(desc, ctx, () =>
+                        isArbUsdt
+                            ? f.depositToken(pm, trader, usdtArb, 6, USDT, String(amt))
+                            : f.depositNative(pm, trader, String(amt))
+                    );
                 } else {
                     const pct = action === "WITHDRAW_SMALL_IDLE" ? rng.nextInt(5, 22) : rng.nextInt(45, 95);
                     let withdrawRaw = maxRedeemableOnChain.mul(pct).div(100);
                     if (withdrawRaw.isZero()) withdrawRaw = maxRedeemableOnChain;
-                    const humanStr = ethers.utils.formatEther(withdrawRaw);
+                    const humanStr = ethers.utils.formatUnits(withdrawRaw, decimals);
 
-                    const pmBal = await weth.balanceOf(pm.address);
+                    const pmBal = await token.balanceOf(pm.address);
                     const fees = await pm.bridgeFeeCollected(hostSym);
                     const userIdle = pmBal.gt(fees) ? pmBal.sub(fees) : BigNumber.from(0);
-                    const poolLiq = await adapter.getAvailableLiquidity(weth.address);
-                    const maxDust = maxRoundingDust(18);
+                    const poolLiq = await adapter.getAvailableLiquidity(token.address);
+                    const maxDust = maxRoundingDust(decimals);
 
                     desc += ` ${traderTag} withdraws ${humanStr} (${pct}%)`;
                     if (withdrawRaw.gt(userIdle.add(poolLiq).add(maxDust))) {
-                        // Insufficient liquid host backing (e.g., pool cash drained): skip Subnet burn so Subnet & Host stay 1:1
                         desc += " [skip: host liquid backing < withdrawAmt]";
                     } else {
                         await auditStep(desc, ctx, () =>
-                            f.withdrawTokenToDst(portfolioSub, trader, subSym, 18, humanStr, chainId)
+                            f.withdrawTokenToDst(portfolioSub, trader, subSym, decimals, humanStr, chainId)
                         );
                     }
                 }
@@ -564,24 +592,29 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 const rawYield =
                     rng.nextFloat() < 0.35
                         ? BigNumber.from(rng.nextInt(1, 25))
-                        : Utils.toWei(String(rng.nextInt(1, 4)));
-                desc += ` accrue +${rawYield.toString()} wei yield`;
-                await weth.connect(owner).deposit({ value: rawYield });
-                if (useArb) {
-                    await weth.connect(owner).approve(mockAavePool.address, rawYield);
+                        : Utils.parseUnits(String(rng.nextInt(1, 4)), decimals);
+                desc += ` accrue +${rawYield.toString()} raw yield`;
+                if (isArbWeth) {
+                    await wethArb.connect(owner).deposit({ value: rawYield });
+                    await wethArb.connect(owner).approve(arbV3Pool.address, rawYield);
                     await auditStep(desc, ctx, () =>
-                        mockAavePool.connect(owner).accrueYield(weth.address, adapter.address, rawYield)
+                        arbV3Pool.connect(owner).accrueYield(wethArb.address, adapter.address, rawYield)
+                    );
+                } else if (isArbUsdt) {
+                    await auditStep(desc, ctx, () =>
+                        arbV4Spoke.connect(owner).accrueYield(usdtArb.address, adapter.address, rawYield)
                     );
                 } else {
-                    await weth.connect(owner).approve(mockSpoke.address, rawYield);
+                    await wethBase.connect(owner).deposit({ value: rawYield });
+                    await wethBase.connect(owner).approve(baseV4Spoke.address, rawYield);
                     await auditStep(desc, ctx, () =>
-                        mockSpoke.connect(owner).accrueYield(weth.address, adapter.address, rawYield)
+                        baseV4Spoke.connect(owner).accrueYield(wethBase.address, adapter.address, rawYield)
                     );
                 }
             } else if (action === "HARVEST_YIELD") {
-                const totalUnd = await adapter.callStatic.getTotalUnderlying(weth.address);
-                const staked = await adapter.principalStaked(weth.address);
-                const poolLiq = await adapter.getAvailableLiquidity(weth.address);
+                const totalUnd = await adapter.callStatic.getTotalUnderlying(token.address);
+                const staked = await adapter.principalStaked(token.address);
+                const poolLiq = await adapter.getAvailableLiquidity(token.address);
                 desc += ` keeper harvestYield`;
                 if (totalUnd.lte(staked.add(1)) || poolLiq.isZero()) {
                     desc += " [expect NoYieldAvailable]";
@@ -593,71 +626,84 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                     await auditStep(desc, ctx, () => adapter.harvestYield(hostSym));
                 }
             } else if (action === "IMPAIR_POOL_LIQUIDITY") {
-                const curLiq = await adapter.getAvailableLiquidity(weth.address);
+                const curLiq = await adapter.getAvailableLiquidity(token.address);
                 if (curLiq.gt(0)) {
                     const drainPct = rng.pick([50, 85, 100]);
                     const drainAmt = curLiq.mul(drainPct).div(100);
                     if (drainAmt.gt(0)) {
-                        desc += ` drain ${drainPct}% pool cash (${drainAmt.toString()} wei)`;
-                        if (useArb) {
+                        desc += ` drain ${drainPct}% pool cash (${drainAmt.toString()} raw)`;
+                        if (isArbWeth) {
                             await ethers.provider.send("hardhat_impersonateAccount", [aWeth.address]);
                             const aSigner = await ethers.getSigner(aWeth.address);
                             await f.setHardhatBalance(aSigner, Utils.toWei("1"));
-                            await weth.connect(aSigner).transfer(owner.address, drainAmt);
+                            await wethArb.connect(aSigner).transfer(owner.address, drainAmt);
                             await f.setHardhatBalance(aSigner, BigNumber.from(0));
                             await ethers.provider.send("hardhat_stopImpersonatingAccount", [aWeth.address]);
                             withheldArbWeth = withheldArbWeth.add(drainAmt);
+                        } else if (isArbUsdt) {
+                            await arbV4Hub.transferOut(usdtArbAssetId, owner.address, drainAmt);
+                            withheldArbUsdt = withheldArbUsdt.add(drainAmt);
                         } else {
-                            await mockHub.transferOut(wethBaseAssetId, owner.address, drainAmt);
+                            await baseV4Hub.transferOut(wethBaseAssetId, owner.address, drainAmt);
                             withheldBaseWeth = withheldBaseWeth.add(drainAmt);
                         }
                     }
                 }
             } else if (action === "RESTORE_POOL_LIQUIDITY") {
-                if (useArb && withheldArbWeth.gt(0)) {
+                if (isArbWeth && withheldArbWeth.gt(0)) {
                     desc += ` restore +${withheldArbWeth.toString()} wei Arb aWETH cash`;
-                    await weth.connect(owner).transfer(aWeth.address, withheldArbWeth);
+                    await wethArb.connect(owner).transfer(aWeth.address, withheldArbWeth);
                     withheldArbWeth = BigNumber.from(0);
-                } else if (!useArb && withheldBaseWeth.gt(0)) {
+                } else if (isArbUsdt && withheldArbUsdt.gt(0)) {
+                    desc += ` restore +${withheldArbUsdt.toString()} raw Arb USDT Hub cash`;
+                    await usdtArb.connect(owner).transfer(arbV4Hub.address, withheldArbUsdt);
+                    withheldArbUsdt = BigNumber.from(0);
+                } else if (!isArbWeth && !isArbUsdt && withheldBaseWeth.gt(0)) {
                     desc += ` restore +${withheldBaseWeth.toString()} wei Base Hub cash`;
-                    await weth.connect(owner).transfer(mockHub.address, withheldBaseWeth);
+                    await wethBase.connect(owner).transfer(baseV4Hub.address, withheldBaseWeth);
                     withheldBaseWeth = BigNumber.from(0);
                 }
             } else if (action === "FUND_FEE_BUFFER") {
-                const buf = BigNumber.from(1000);
-                await weth.connect(owner).deposit({ value: buf });
-                await weth.connect(owner).approve(pm.address, buf);
-                desc += ` admin fundBridgeFeeBuffer(${buf.toString()} wei)`;
+                const buf = isArbUsdt ? BigNumber.from(500) : BigNumber.from(1000);
+                if (!isArbUsdt) {
+                    await (token as Contract).connect(owner).deposit({ value: buf });
+                    await token.connect(owner).approve(pm.address, buf);
+                }
+                desc += ` admin fundBridgeFeeBuffer(${buf.toString()} raw)`;
                 await auditStep(desc, ctx, () => pm.fundBridgeFeeBuffer(hostSym, buf));
             } else if (action === "COLLECT_FEES") {
                 desc += ` admin collectBridgeFees`;
                 await auditStep(desc, ctx, () => pm.collectBridgeFees([hostSym]));
             } else if (action === "UNWIND_PRINCIPAL") {
                 desc += ` admin withdrawPrincipalToPortfolio`;
-                await auditStep(desc, ctx, () => adapter.withdrawPrincipalToPortfolio(weth.address));
+                await auditStep(desc, ctx, () => adapter.withdrawPrincipalToPortfolio(token.address));
             } else if (action === "RECONCILE_PRINCIPAL") {
                 desc += ` admin reconcilePrincipal`;
-                await auditStep(desc, ctx, () => adapter.reconcilePrincipal(weth.address));
+                await auditStep(desc, ctx, () => adapter.reconcilePrincipal(token.address));
             }
 
             history.push(desc);
             await assertStepInvariantsOrDumpHistory(activeDeployments, campaignSeed, step, history);
         }
 
-        // Terminal Full-Exit Solvency Proof on both Arbitrum (Aave V3) and Base (Aave V4)
+        // Terminal Full-Exit Solvency Proof across Unified AaveYieldAdapter on Arbitrum (V3+V4) & Base (V4)
         if (withheldArbWeth.gt(0)) {
             await wethArb.connect(owner).transfer(aWeth.address, withheldArbWeth);
         }
+        if (withheldArbUsdt.gt(0)) {
+            await usdtArb.connect(owner).transfer(arbV4Hub.address, withheldArbUsdt);
+        }
         if (withheldBaseWeth.gt(0)) {
-            await wethBase.connect(owner).transfer(mockHub.address, withheldBaseWeth);
+            await wethBase.connect(owner).transfer(baseV4Hub.address, withheldBaseWeth);
         }
 
-        for (const [pm, adapter, weth, hostSym, subSym, chainId] of [
-            [portfolioArb, aaveV3Adapter, wethArb, WETH, ETH, arbitrumChain.chainListOrgId],
-            [portfolioBase, aaveV4Adapter, wethBase, WETHB, ETHB, baseChain.chainListOrgId],
-        ] as Array<[Contract, Contract, Contract, string, string, number]>) {
-            const und = await adapter.callStatic.getTotalUnderlying(weth.address);
-            const stk = await adapter.principalStaked(weth.address);
+        for (const [pm, adapter, tok, dec, hostSym, subSym, chainId] of [
+            [portfolioArb, arbAdapter, wethArb, 18, WETH, ETH, arbitrumChain.chainListOrgId],
+            [portfolioArb, arbAdapter, usdtArb, 6, USDT, USDT, arbitrumChain.chainListOrgId],
+            [portfolioBase, baseAdapter, wethBase, 18, WETHB, ETHB, baseChain.chainListOrgId],
+        ] as Array<[Contract, Contract, Contract, number, string, string, number]>) {
+            const und = await adapter.callStatic.getTotalUnderlying(tok.address);
+            const stk = await adapter.principalStaked(tok.address);
             if (und.gt(stk.add(1))) {
                 await adapter.harvestYield(hostSym);
             }
@@ -668,23 +714,23 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                         portfolioSub,
                         t,
                         subSym,
-                        18,
-                        ethers.utils.formatEther(avail),
+                        dec,
+                        ethers.utils.formatUnits(avail, dec),
                         chainId
                     );
                 }
             }
             await pm.setYieldStakeBps(hostSym, 0);
-            await adapter.withdrawPrincipalToPortfolio(weth.address);
+            await adapter.withdrawPrincipalToPortfolio(tok.address);
             await pm.collectBridgeFees([hostSym]);
 
-            expect(await adapter.principalStaked(weth.address)).to.equal(0);
+            expect(await adapter.principalStaked(tok.address)).to.equal(0);
             expect(await pm.bridgeFeeCollected(hostSym)).to.equal(0);
-            expect(await weth.balanceOf(pm.address)).to.equal(0);
+            expect(await tok.balanceOf(pm.address)).to.equal(0);
         }
     });
 
-    it("Campaign 3: Avalanche Dual-Backend — Aave V4 (Native AVAX 18d wrap/unwrap + USDT 6d) & BENQI (USDC 6d)", async () => {
+    it("Campaign 3: Avalanche Tri-Venue — 3 Tokens Across All 3 Protocols Simultaneously (AVAX 18d on Aave V4 + USDT 6d on Aave V3 + USDC 6d on BENQI)", async () => {
         const campaignSeed = DEFAULT_SEED + 2;
         const rng = new SeededRng(campaignSeed);
         const history: string[] = [];
@@ -693,6 +739,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         const portfolioMain = contracts.portfolioMain;
         const portfolioSub = contracts.portfolioSub;
         const adapter = contracts.avalancheYieldAdapter;
+        const mockV3Pool = contracts.mockAaveV3Pool;
         const mockHub = contracts.mockAaveV4Hub;
         const mockSpoke = contracts.mockAaveV4Spoke;
 
@@ -700,23 +747,32 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         const USDT = Utils.fromUtf8("USDT");
         const USDC = Utils.fromUtf8("USDC");
 
-        // Deploy WAVAX (for native AVAX <-> Aave V4 auto-wrap/unwrap), 6d USDT (Aave V4), and 6d USDC (BENQI)
+        // Deploy WAVAX (for native AVAX <-> Aave V4 auto-wrap/unwrap), 6d USDT (Aave V3), and 6d USDC (BENQI)
         const wavax = await f.deployMockWrappedToken("WAVAX", 18);
         const usdt = await f.deployMockToken("USDT", 6);
         const usdc = await f.deployMockToken("USDC", 6);
         await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
         await f.addToken(portfolioMain, portfolioSub, usdc, 0.5);
 
-        // 1) Route native AVAX (address(0)) from default BENQI qiAVAX -> Aave V4 (auto-wrapped via WAVAX)
+        // 1) Protocol 1 (Aave V4): Route native AVAX (address(0)) -> Aave V4 Spoke/Hub (auto-wrapped via WAVAX)
         await mockSpoke.initReserve(wavax.address);
         await adapter.setWavax(wavax.address);
         await adapter.setAaveV4Token(ethers.constants.AddressZero);
         await portfolioMain.setYieldStakeBps(AVAX, 8000);
 
-        // 2) Route 6-decimal USDT -> Aave V4
-        await f.addAvalancheAaveV4Market(portfolioMain, adapter, mockSpoke, usdt, 8000);
+        // 2) Protocol 2 (Aave V3): Route 6-decimal USDT -> Aave V3 Pool (`aAvaUSDT`)
+        const aAvaUsdtAddr = await f.addAvalancheAaveV3Market(
+            portfolioMain,
+            adapter,
+            mockV3Pool,
+            usdt,
+            "Aave Avalanche USDT",
+            "aAvaUSDT",
+            8000
+        );
+        const aAvaUsdt = await ethers.getContractAt("MockToken", aAvaUsdtAddr);
 
-        // 3) Route 6-decimal USDC -> BENQI
+        // 3) Protocol 3 (BENQI): Route 6-decimal USDC -> BENQI (`qiUSDC`)
         const mockQiUsdc = await f.addAvalancheBenqiMarket(
             portfolioMain,
             adapter,
@@ -725,6 +781,11 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
             "qiUSDC",
             8000
         );
+
+        // Sanity-check that all 3 distinct venues are active simultaneously on the same AvalancheYieldAdapter
+        expect((await adapter.tokenRoutes(ethers.constants.AddressZero)).venue).to.equal(2); // Venue.AAVE_V4
+        expect((await adapter.tokenRoutes(usdt.address)).venue).to.equal(1); // Venue.AAVE_V3
+        expect((await adapter.tokenRoutes(usdc.address)).venue).to.equal(3); // Venue.BENQI
 
         // Pre-mint generous host-wallet liquidity & approvals for traders and owner
         for (const tok of [usdt, usdc]) {
@@ -735,12 +796,12 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
             await tok.connect(trader2).approve(portfolioMain.address, ethers.constants.MaxUint256);
             await tok.connect(owner).approve(portfolioMain.address, ethers.constants.MaxUint256);
         }
-        await usdt.connect(owner).approve(mockSpoke.address, ethers.constants.MaxUint256);
+        await usdt.connect(owner).approve(mockV3Pool.address, ethers.constants.MaxUint256);
         await usdc.connect(owner).approve(mockQiUsdc.address, ethers.constants.MaxUint256);
 
         activeDeployments = [
             {
-                label: "AVAX-DUAL-V4-BENQI-FUZZ",
+                label: "AVAX-TRIVENUE-V4-V3-BENQI-FUZZ",
                 portfolioMain,
                 portfolioSub,
                 yieldAdapter: adapter,
@@ -748,44 +809,44 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         ];
 
         const wavaxAssetId = await mockHub.tokenToAssetId(wavax.address);
-        const usdtAssetId = await mockHub.tokenToAssetId(usdt.address);
 
         let withheldAvaxWavax = BigNumber.from(0);
-        let withheldUsdtPoolCash = BigNumber.from(0);
-        let withheldUsdcPoolCash = BigNumber.from(0);
+        let withheldUsdtV3Cash = BigNumber.from(0);
+        let withheldUsdcBenqiCash = BigNumber.from(0);
 
-        type Campaign3Asset = "AVAX_V4" | "USDT_V4" | "USDC_BENQI";
+        type Campaign3Asset = "AVAX_V4" | "USDT_V3" | "USDC_BENQI";
         const ASSET_WEIGHTS: Array<{ weight: number; value: Campaign3Asset }> = [
-            { weight: 40, value: "AVAX_V4" },
-            { weight: 35, value: "USDT_V4" },
-            { weight: 25, value: "USDC_BENQI" },
+            { weight: 34, value: "AVAX_V4" },
+            { weight: 33, value: "USDT_V3" },
+            { weight: 33, value: "USDC_BENQI" },
         ];
 
         console.log(
-            `    [Fuzz Campaign 3 :: Avalanche AaveV4 (AVAX+USDT) + BENQI (USDC)] seed=${campaignSeed}, steps=${STEPS_PER_CAMPAIGN}`
+            `    [Fuzz Campaign 3 :: Avalanche Tri-Venue — AVAX(AaveV4) + USDT(AaveV3) + USDC(BENQI)] seed=${campaignSeed}, steps=${STEPS_PER_CAMPAIGN}`
         );
 
         for (let step = 1; step <= STEPS_PER_CAMPAIGN; step++) {
             const assetChoice = rng.weightedPick(ASSET_WEIGHTS);
-            const isNative = assetChoice === "AVAX_V4";
-            const isAaveV4 = assetChoice === "AVAX_V4" || assetChoice === "USDT_V4";
-            const sym = isNative ? AVAX : assetChoice === "USDT_V4" ? USDT : USDC;
-            const symName = isNative ? "AVAX(V4)" : assetChoice === "USDT_V4" ? "USDT(V4)" : "USDC(BENQI)";
-            const decimals = isNative ? 18 : 6;
-            const erc20 = assetChoice === "USDT_V4" ? usdt : usdc;
-            const tokenAddr = isNative ? ethers.constants.AddressZero : erc20.address;
+            const isNativeV4 = assetChoice === "AVAX_V4";
+            const isUsdtV3 = assetChoice === "USDT_V3";
+            const sym = isNativeV4 ? AVAX : isUsdtV3 ? USDT : USDC;
+            const symName = isNativeV4 ? "AVAX(V4)" : isUsdtV3 ? "USDT(V3)" : "USDC(BENQI)";
+            const decimals = isNativeV4 ? 18 : 6;
+            const erc20 = isUsdtV3 ? usdt : usdc;
+            const tokenAddr = isNativeV4 ? ethers.constants.AddressZero : erc20.address;
 
             const trader = rng.pick([trader1, trader2]);
             const traderTag = trader.address === trader1.address ? "T1" : "T2";
             const action = rng.weightedPick(ACTION_WEIGHTS);
 
             const ctx: AuditAssetContext = {
-                suite: `Fuzz-AvaxDual(seed=${campaignSeed})`,
+                suite: `Fuzz-AvaxTriVenue(seed=${campaignSeed})`,
                 portfolioMain,
                 portfolioSub,
                 yieldAdapter: adapter,
                 hostSymbol: sym,
                 underlyingAddress: tokenAddr,
+                wrappedNativeAddress: isNativeV4 ? wavax.address : undefined,
                 decimals,
                 trader: trader.address,
             };
@@ -796,7 +857,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 const wholeUnits = rng.nextInt(2, 45);
                 desc += ` ${traderTag} deposits ${wholeUnits}`;
                 await auditStep(desc, ctx, async () =>
-                    isNative
+                    isNativeV4
                         ? f.depositNative(portfolioMain, trader, String(wholeUnits))
                         : f.depositToken(portfolioMain, trader, erc20, 6, sym, String(wholeUnits))
                 );
@@ -806,7 +867,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                     const wholeUnits = rng.nextInt(5, 30);
                     desc = `S${step}[${symName}:DEPOSIT_SEED] ${traderTag} deposits ${wholeUnits}`;
                     await auditStep(desc, ctx, async () =>
-                        isNative
+                        isNativeV4
                             ? f.depositNative(portfolioMain, trader, String(wholeUnits))
                             : f.depositToken(portfolioMain, trader, erc20, 6, sym, String(wholeUnits))
                     );
@@ -816,7 +877,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                     if (withdrawRaw.isZero()) withdrawRaw = subBal;
                     const humanStr = ethers.utils.formatUnits(withdrawRaw, decimals);
 
-                    const pmBal = isNative
+                    const pmBal = isNativeV4
                         ? await ethers.provider.getBalance(portfolioMain.address)
                         : await erc20.balanceOf(portfolioMain.address);
                     const fees = await portfolioMain.bridgeFeeCollected(sym);
@@ -846,15 +907,15 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                         ? BigNumber.from(rng.nextInt(1, 25))
                         : Utils.parseUnits(String(rng.nextInt(1, 5)), decimals);
                 desc += ` pool accrues +${rawYield.toString()} raw yield`;
-                if (isNative) {
+                if (isNativeV4) {
                     await wavax.connect(owner).deposit({ value: rawYield });
                     await wavax.connect(owner).approve(mockSpoke.address, rawYield);
                     await auditStep(desc, ctx, () =>
                         mockSpoke.connect(owner).accrueYield(wavax.address, adapter.address, rawYield)
                     );
-                } else if (isAaveV4) {
+                } else if (isUsdtV3) {
                     await auditStep(desc, ctx, () =>
-                        mockSpoke.connect(owner).accrueYield(usdt.address, adapter.address, rawYield)
+                        mockV3Pool.connect(owner).accrueYield(usdt.address, adapter.address, rawYield)
                     );
                 } else {
                     await auditStep(desc, ctx, () => mockQiUsdc.connect(owner).accrueYield(adapter.address, rawYield));
@@ -880,12 +941,17 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                     const drainAmt = curLiq.mul(drainPct).div(100);
                     if (drainAmt.gt(0)) {
                         desc += ` drain ${drainPct}% pool cash (${drainAmt.toString()} raw)`;
-                        if (isNative) {
+                        if (isNativeV4) {
                             await mockHub.transferOut(wavaxAssetId, owner.address, drainAmt);
                             withheldAvaxWavax = withheldAvaxWavax.add(drainAmt);
-                        } else if (isAaveV4) {
-                            await mockHub.transferOut(usdtAssetId, owner.address, drainAmt);
-                            withheldUsdtPoolCash = withheldUsdtPoolCash.add(drainAmt);
+                        } else if (isUsdtV3) {
+                            await ethers.provider.send("hardhat_impersonateAccount", [aAvaUsdt.address]);
+                            const aSigner = await ethers.getSigner(aAvaUsdt.address);
+                            await f.setHardhatBalance(aSigner, Utils.toWei("1"));
+                            await usdt.connect(aSigner).transfer(owner.address, drainAmt);
+                            await f.setHardhatBalance(aSigner, BigNumber.from(0));
+                            await ethers.provider.send("hardhat_stopImpersonatingAccount", [aAvaUsdt.address]);
+                            withheldUsdtV3Cash = withheldUsdtV3Cash.add(drainAmt);
                         } else {
                             await ethers.provider.send("hardhat_impersonateAccount", [mockQiUsdc.address]);
                             const qSigner = await ethers.getSigner(mockQiUsdc.address);
@@ -893,29 +959,29 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                             await usdc.connect(qSigner).transfer(owner.address, drainAmt);
                             await f.setHardhatBalance(qSigner, BigNumber.from(0));
                             await ethers.provider.send("hardhat_stopImpersonatingAccount", [mockQiUsdc.address]);
-                            withheldUsdcPoolCash = withheldUsdcPoolCash.add(drainAmt);
+                            withheldUsdcBenqiCash = withheldUsdcBenqiCash.add(drainAmt);
                         }
                     }
                 }
             } else if (action === "RESTORE_POOL_LIQUIDITY") {
-                if (isNative && withheldAvaxWavax.gt(0)) {
-                    desc += ` restore +${withheldAvaxWavax.toString()} wei WAVAX to Hub`;
+                if (isNativeV4 && withheldAvaxWavax.gt(0)) {
+                    desc += ` restore +${withheldAvaxWavax.toString()} wei WAVAX to Aave V4 Hub`;
                     await wavax.connect(owner).transfer(mockHub.address, withheldAvaxWavax);
                     withheldAvaxWavax = BigNumber.from(0);
-                } else if (isAaveV4 && !isNative && withheldUsdtPoolCash.gt(0)) {
-                    desc += ` restore +${withheldUsdtPoolCash.toString()} raw USDT to Hub`;
-                    await usdt.connect(owner).transfer(mockHub.address, withheldUsdtPoolCash);
-                    withheldUsdtPoolCash = BigNumber.from(0);
-                } else if (!isAaveV4 && withheldUsdcPoolCash.gt(0)) {
-                    desc += ` restore +${withheldUsdcPoolCash.toString()} raw USDC to qiUSDC`;
-                    await usdc.connect(owner).transfer(mockQiUsdc.address, withheldUsdcPoolCash);
-                    withheldUsdcPoolCash = BigNumber.from(0);
+                } else if (isUsdtV3 && withheldUsdtV3Cash.gt(0)) {
+                    desc += ` restore +${withheldUsdtV3Cash.toString()} raw USDT to Aave V3 aAvaUSDT`;
+                    await usdt.connect(owner).transfer(aAvaUsdt.address, withheldUsdtV3Cash);
+                    withheldUsdtV3Cash = BigNumber.from(0);
+                } else if (!isNativeV4 && !isUsdtV3 && withheldUsdcBenqiCash.gt(0)) {
+                    desc += ` restore +${withheldUsdcBenqiCash.toString()} raw USDC to BENQI qiUSDC`;
+                    await usdc.connect(owner).transfer(mockQiUsdc.address, withheldUsdcBenqiCash);
+                    withheldUsdcBenqiCash = BigNumber.from(0);
                 }
             } else if (action === "FUND_FEE_BUFFER") {
-                const rawBuf = isNative ? Utils.toWei("0.1") : BigNumber.from(500);
+                const rawBuf = isNativeV4 ? Utils.toWei("0.1") : BigNumber.from(500);
                 desc += ` admin fundBridgeFeeBuffer(${rawBuf.toString()})`;
                 await auditStep(desc, ctx, () =>
-                    isNative
+                    isNativeV4
                         ? portfolioMain.fundBridgeFeeBuffer(AVAX, rawBuf, { value: rawBuf })
                         : portfolioMain.fundBridgeFeeBuffer(sym, rawBuf)
                 );
@@ -934,15 +1000,15 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
             await assertStepInvariantsOrDumpHistory(activeDeployments, campaignSeed, step, history);
         }
 
-        // Terminal Full-Exit Solvency Proof across Aave V4 (AVAX + USDT) & BENQI (USDC)
+        // Terminal Full-Exit Solvency Proof across ALL 3 Protocols: Aave V4 (AVAX) + Aave V3 (USDT) + BENQI (USDC)
         if (withheldAvaxWavax.gt(0)) {
             await wavax.connect(owner).transfer(mockHub.address, withheldAvaxWavax);
         }
-        if (withheldUsdtPoolCash.gt(0)) {
-            await usdt.connect(owner).transfer(mockHub.address, withheldUsdtPoolCash);
+        if (withheldUsdtV3Cash.gt(0)) {
+            await usdt.connect(owner).transfer(aAvaUsdt.address, withheldUsdtV3Cash);
         }
-        if (withheldUsdcPoolCash.gt(0)) {
-            await usdc.connect(owner).transfer(mockQiUsdc.address, withheldUsdcPoolCash);
+        if (withheldUsdcBenqiCash.gt(0)) {
+            await usdc.connect(owner).transfer(mockQiUsdc.address, withheldUsdcBenqiCash);
         }
 
         for (const [sym, dec, addr] of [

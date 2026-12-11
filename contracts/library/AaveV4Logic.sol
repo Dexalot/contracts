@@ -2,18 +2,17 @@
 pragma solidity 0.8.30;
 
 import "@openzeppelin-v5/token/ERC20/IERC20.sol";
-import "@openzeppelin-v5/token/ERC20/utils/SafeERC20.sol";
-import "../interfaces/IAaveV4Spoke.sol";
-import "../interfaces/IAaveV4Hub.sol";
+import "../interfaces/IAaveV4Interfaces.sol";
+import "./UtilsLibrary.sol";
 import "./YieldErrors.sol";
 
 /**
  * @title AaveV4Logic
  * @notice Shared internal library for Aave V4 Spoke/Hub reserve validation, liquidity queries,
- *         supply, and withdrawal with rounding-dust fallback.
- * @dev All functions are `internal`, so Solidity inlines them directly into `AaveV4Adapter` and
- *      `AvalancheYieldAdapter` with zero delegatecall/external-call overhead while maintaining a
- *      single source of truth for Aave V4 protocol interactions.
+ * supply, and withdrawal with rounding-dust fallback.
+ * @dev All functions are `internal`, so Solidity only emits bytecode for the functions referenced
+ * by each concrete adapter (`AaveYieldAdapter`, `AvalancheYieldAdapter`) with zero
+ * delegatecall/external-call overhead while maintaining a single source of truth for Aave V4 interactions.
  */
 
 // The code in this file is part of Dexalot project.
@@ -21,8 +20,6 @@ import "./YieldErrors.sol";
 // Copyright 2022 Dexalot.
 
 library AaveV4Logic {
-    using SafeERC20 for IERC20;
-
     /// @dev Canonical Aave V4 `ReserveFlagsMap` bitmasks
     uint8 internal constant PAUSED_MASK = 0x01;
     uint8 internal constant FROZEN_MASK = 0x02;
@@ -50,6 +47,7 @@ library AaveV4Logic {
         if ((res.flags & PAUSED_MASK) != 0 || address(res.hub) == address(0)) return 0;
         return res.hub.getAssetLiquidity(res.assetId);
     }
+
     /**
      * @notice Validates that `(_spoke, _reserveId)` matches `_expectedUnderlying` and is neither paused nor frozen
      * @param _spoke Aave V4 Spoke contract address
@@ -87,78 +85,63 @@ library AaveV4Logic {
     }
 
     /**
-     * @notice Supplies `_amount` of ERC-20 `_supplyAsset` to `(_spoke, _reserveId)` on behalf of `address(this)`
+     * @notice Supplies pre-approved `_amount` to `(_spoke, _reserveId)` on behalf of `address(this)`
+     * @dev Used by adapters that set allowance via `BaseYieldAdapter._forceApprove` to avoid duplicating `SafeERC20` bytecode
      * @param _spoke Aave V4 Spoke contract address
      * @param _reserveId Reserve ID within `_spoke`
-     * @param _supplyAsset ERC-20 token address being supplied (e.g., `USDC`, `WETH`, or `WAVAX`)
-     * @param _amount Nominal amount to supply
+     * @param _amount Nominal amount to supply (must already be approved to `_spoke`)
      * @return credited Actual increase in `getUserSuppliedAssets` credited by the Spoke
      */
-    function supply(
+    function supplyApproved(
         address _spoke,
         uint256 _reserveId,
-        address _supplyAsset,
         uint256 _amount
     ) internal returns (uint256 credited) {
         IAaveV4Spoke spoke = IAaveV4Spoke(_spoke);
         uint256 preSupplied = spoke.getUserSuppliedAssets(_reserveId, address(this));
-
-        IERC20(_supplyAsset).forceApprove(_spoke, _amount);
         spoke.supply(_reserveId, _amount, address(this));
-
-        uint256 postSupplied = spoke.getUserSuppliedAssets(_reserveId, address(this));
-        credited = postSupplied - preSupplied;
+        credited = spoke.getUserSuppliedAssets(_reserveId, address(this)) - preSupplied;
     }
 
     /**
      * @notice Withdraws up to `_amount` of `_reserveAsset` from `(_spoke, _reserveId)` to `address(this)`
-     * @dev If a finite withdrawal reverts due to share-burn rounding while `_allowMaxFallback` is true and
-     *      `available <= _principalStaked + 1`, falls back to `type(uint256).max` to redeem the exact
-     *      remaining share balance. Measures actual ERC-20 balance delta received by `address(this)`.
+     * @dev If a finite withdrawal reverts due to share-burn ceil rounding while `_maxFallbackCap != 0`,
+     * `available <= _maxFallbackCap`, and Hub liquidity covers `available`, falls back to `type(uint256).max`
+     * to redeem the exact remaining share balance. Measures actual ERC-20 balance delta received by `address(this)`.
      * @param _spoke Aave V4 Spoke contract address
      * @param _reserveId Reserve ID within `_spoke`
      * @param _reserveAsset ERC-20 token address returned by the Spoke/Hub
      * @param _amount Requested underlying amount to withdraw
-     * @param _principalStaked Adapter's tracked `principalStaked` for the token
-     * @param _allowMaxFallback True when withdrawing principal back to `portfolioMain`
+     * @param _maxFallbackCap `principalStaked + 1` when withdrawing principal to `portfolioMain`, or `0` to disable max-fallback
      * @return withdrawn Actual underlying ERC-20 amount received by `address(this)`
      */
-    function withdraw(
+    function withdrawCap(
         address _spoke,
         uint256 _reserveId,
         address _reserveAsset,
         uint256 _amount,
-        uint256 _principalStaked,
-        bool _allowMaxFallback
+        uint256 _maxFallbackCap
     ) internal returns (uint256 withdrawn) {
         IAaveV4Spoke spoke = IAaveV4Spoke(_spoke);
         uint256 available = spoke.getUserSuppliedAssets(_reserveId, address(this));
-        if (_amount > available) {
-            _amount = available;
-        }
+        if (_amount > available) _amount = available;
         if (_amount == 0) return 0;
 
         uint256 preBal = IERC20(_reserveAsset).balanceOf(address(this));
-
         try spoke.withdraw(_reserveId, _amount, address(this)) returns (uint256, uint256 w) {
             withdrawn = w;
         } catch (bytes memory reason) {
             if (
-                _allowMaxFallback &&
-                available <= _principalStaked + 1 &&
+                _maxFallbackCap != 0 &&
+                available <= _maxFallbackCap &&
                 getAvailableLiquidity(_spoke, _reserveId) >= available
             ) {
                 (, withdrawn) = spoke.withdraw(_reserveId, type(uint256).max, address(this));
             } else {
-                assembly {
-                    revert(add(reason, 0x20), mload(reason))
-                }
+                UtilsLibrary.bubbleRevert(reason);
             }
         }
-
         uint256 actualReceived = IERC20(_reserveAsset).balanceOf(address(this)) - preBal;
-        if (actualReceived < withdrawn) {
-            withdrawn = actualReceived;
-        }
+        if (actualReceived < withdrawn) withdrawn = actualReceived;
     }
 }

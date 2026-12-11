@@ -229,6 +229,69 @@ library UtilsLibrary {
     }
 
     /**
+     * @notice Scales a token quantity between `_fromDecimals` and `_toDecimals`
+     * @param _quantity Amount to scale
+     * @param _fromDecimals Source decimal precision
+     * @param _toDecimals Target decimal precision
+     * @return uint256 Scaled token quantity
+     */
+    function scaleQuantity(uint256 _quantity, uint8 _fromDecimals, uint8 _toDecimals) internal pure returns (uint256) {
+        if (_fromDecimals == _toDecimals) {
+            return _quantity;
+        }
+        if (_fromDecimals > _toDecimals) {
+            return _quantity / (10 ** (_fromDecimals - _toDecimals));
+        }
+        return _quantity * (10 ** (_toDecimals - _fromDecimals));
+    }
+
+    /**
+     * @notice Reverts with `DexalotErrors.ZeroAddress()` if `_addr` is `address(0)`
+     * @param _addr Address to validate
+     */
+    function checkNonZero(address _addr) internal pure {
+        if (_addr == address(0)) revert DexalotErrors.ZeroAddress();
+    }
+
+    /**
+     * @notice Reverts with `DexalotErrors.ZeroAmount()` if `_amount` is `0`
+     * @param _amount Amount to validate
+     */
+    function checkNonZeroAmount(uint256 _amount) internal pure {
+        if (_amount == 0) revert DexalotErrors.ZeroAmount();
+    }
+
+    /**
+     * @notice Swap-and-pop helper removing the first occurrence of `_item` from `_arr`
+     * @param _arr Storage array of addresses
+     * @param _item Address element to remove
+     */
+    function removeFromAddressArray(address[] storage _arr, address _item) internal {
+        uint256 len = _arr.length;
+        for (uint256 i = 0; i < len; ) {
+            if (_arr[i] == _item) {
+                _arr[i] = _arr[len - 1];
+                _arr.pop();
+                break;
+            }
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    /**
+     * @notice Re-throws raw revert returndata `_reason` from a failed external `try/catch`
+     * @param _reason Raw ABI-encoded revert payload
+     */
+    function bubbleRevert(bytes memory _reason) internal pure {
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            revert(add(_reason, 0x20), mload(_reason))
+        }
+    }
+
+    /**
      * @notice  Returns the symbolId that consists of symbol+chainid
      * @param   _symbol  token symbol of an asset
      * @param   _srcChainId  chain id where the asset exists

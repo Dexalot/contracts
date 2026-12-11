@@ -4,8 +4,7 @@ pragma solidity 0.8.30;
 import "@openzeppelin-v5/token/ERC20/IERC20.sol";
 import "@openzeppelin-v5/token/ERC20/utils/SafeERC20.sol";
 import "@openzeppelin-v5/token/ERC20/extensions/IERC20Metadata.sol";
-import "../interfaces/IAaveV4Hub.sol";
-import "../interfaces/IAaveV4Spoke.sol";
+import "../interfaces/IAaveV4Interfaces.sol";
 
 /**
  * @title MockAaveV4Hub
