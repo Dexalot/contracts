@@ -84,13 +84,13 @@ describe("Portfolio Sub", () => {
         console.log("Trader1", trader1.address);
         console.log("Trader2", trader2.address);
         console.log("feeSafe", feeSafe.address);
-        const portfolioContracts = await f.deployCompletePortfolio(true);
-        await f.printTokens([portfolioContracts.portfolioMainnet], portfolioContracts.portfolioSub, portfolioContracts.portfolioBridgeSub);
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+        await f.printTokens([portfolioContracts.portfolioMain], portfolioContracts.portfolioSub, portfolioContracts.portfolioBridgeSub);
     });
 
     beforeEach(async function () {
-        const portfolioContracts = await f.deployCompletePortfolio(true);
-        portfolioMain = portfolioContracts.portfolioMainnet;
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+        portfolioMain = portfolioContracts.portfolioMain;
         portfolioSub = portfolioContracts.portfolioSub;
         gasStation = portfolioContracts.gasStation;
         alot = portfolioContracts.alot;
@@ -132,30 +132,52 @@ describe("Portfolio Sub", () => {
 
     });
 
-    it("Can't remove native ALOT from subnet ", async function () {
-
+it("Can't remove native ALOT from subnet ", async function () {
         const { cChain, dexalotSubnet } = f.getChains();
-        //  native ALOT of the subnet can't be removed from neither PortfolioSub nor PortfolioBridgeSub
-        await expect(portfolioSub["removeToken(bytes32,uint32,bytes32)"](Utils.fromUtf8("ALOT"), dexalotSubnet.chainListOrgId, Utils.fromUtf8("ALOT"))).to.be.revertedWith("P-TTNZ-02");
-        //Still in Prtf
-        let tokenDetails = await portfolioSub.getTokenDetails(Utils.fromUtf8("ALOT"));
-        expect(tokenDetails.symbol).to.equal(Utils.fromUtf8("ALOT"));
-        //Still in Pb
-        tokenDetails = await portfolioBridgeSub.getTokenDetails(Utils.fromUtf8("ALOT" +  dexalotSubnet.chainListOrgId));
-        expect(tokenDetails.symbol).to.equal(Utils.fromUtf8("ALOT"));
+
+        // Must be paused before calling removeToken
+        await expect(
+            portfolioSub["removeToken(bytes32,uint32,bytes32)"](
+                Utils.fromUtf8("ALOT"),
+                dexalotSubnet.chainListOrgId,
+                Utils.fromUtf8("ALOT")
+            )
+        ).to.be.revertedWith("Pausable: not paused");
 
         await portfolioSub.pause();
-        //Remove mainchain ALOT from PortfolioBridgeSub, Portfolio stays intact
-        await expect(portfolioSub.connect(owner)["removeToken(bytes32,uint32,bytes32)"](Utils.fromUtf8("ALOT"), cChain.chainListOrgId, Utils.fromUtf8("ALOT")))
-        .not.to.emit(portfolioSub, "ParameterUpdated");
-        //Still in Prtf
+
+        // Native ALOT of the subnet can't be removed from neither PortfolioSub nor PortfolioBridgeSub
+        await expect(
+            portfolioSub["removeToken(bytes32,uint32,bytes32)"](
+                Utils.fromUtf8("ALOT"),
+                dexalotSubnet.chainListOrgId,
+                Utils.fromUtf8("ALOT")
+            )
+        ).to.be.revertedWithCustomError(portfolioSub, "NonZeroBalance");
+
+        // Still in Prtf
+        let tokenDetails = await portfolioSub.getTokenDetails(Utils.fromUtf8("ALOT"));
+        expect(tokenDetails.symbol).to.equal(Utils.fromUtf8("ALOT"));
+        // Still in Pb
+        tokenDetails = await portfolioBridgeSub.getTokenDetails(Utils.fromUtf8("ALOT" + dexalotSubnet.chainListOrgId));
+        expect(tokenDetails.symbol).to.equal(Utils.fromUtf8("ALOT"));
+
+        // Remove mainchain ALOT from PortfolioBridgeSub, Portfolio stays intact
+        await expect(
+            portfolioSub.connect(owner)["removeToken(bytes32,uint32,bytes32)"](
+                Utils.fromUtf8("ALOT"),
+                cChain.chainListOrgId,
+                Utils.fromUtf8("ALOT")
+            )
+        ).not.to.emit(portfolioSub, "ParameterUpdated");
+
+        // Still in Prtf
         tokenDetails = await portfolioSub.getTokenDetails(Utils.fromUtf8("ALOT"));
         expect(tokenDetails.symbol).to.equal(Utils.fromUtf8("ALOT"));
 
-        tokenDetails = await portfolioBridgeSub.getTokenDetails(Utils.fromUtf8("ALOT" +  cChain.chainListOrgId));
-        expect(tokenDetails.tokenAddress).to.equal(ethers.constants.AddressZero);  // non existent
-
-    });
+        tokenDetails = await portfolioBridgeSub.getTokenDetails(Utils.fromUtf8("ALOT" + cChain.chainListOrgId));
+        expect(tokenDetails.tokenAddress).to.equal(ethers.constants.AddressZero); // non existent
+});
 
     it("Should create ERC20 token", async () => {
         const usdt: MockToken = await f.deployMockToken(token_symbol, token_decimals)
@@ -182,9 +204,11 @@ describe("Portfolio Sub", () => {
 
         // fail from non-privileged account
         // trader1
-        await expect(portfolioSub.connect(trader1).setAuctionMode(USDT, 1)).to.revertedWith("P-OACC-04");
+        await expect(portfolioSub.connect(trader1).setAuctionMode(USDT, 1))
+            .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedCaller");
         // auction admin can only change it from ExchangeSub , not from portfolio directly
-        await expect(portfolioSub.connect(auctionAdmin).setAuctionMode(USDT, 1)).to.revertedWith("P-OACC-04");
+        await expect(portfolioSub.connect(auctionAdmin).setAuctionMode(USDT, 1))
+            .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedCaller");
         // succeed from privileged account
         // auctionAdmin
         await portfolioSub.connect(owner).setAuctionMode(USDT, 1);
@@ -204,61 +228,66 @@ describe("Portfolio Sub", () => {
 
     it("Should set fee address for Portfolio from the admin account", async function () {
         // fail from non admin accounts
-        await expect(portfolioSub.connect(trader1).setFeeAddress(trader2.address)).to.revertedWith("AccessControl: account");
-        await expect(portfolioSub.connect(admin).setFeeAddress(trader2.address)).to.revertedWith("AccessControl: account");
+        await expect(portfolioSub.connect(trader1).setFeeAddress(trader2.address)).to.be.revertedWith(/AccessControl:/);
+        await expect(portfolioSub.connect(admin).setFeeAddress(trader2.address)).to.be.revertedWith(/AccessControl:/);
         // succeed from admin accounts
         await portfolioSub.grantRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), admin.address);
         await portfolioSub.connect(admin).setFeeAddress(feeSafe.address);
         expect(await portfolioSub.feeAddress()).to.be.equal(feeSafe.address);
         // fail for zero address
-        await expect(portfolioSub.connect(admin).setFeeAddress(ethers.constants.AddressZero)).to.revertedWith("P-OACC-02");
+        await expect(portfolioSub.connect(admin).setFeeAddress(ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroAddress");
     });
 
     it("Should set treasury address for Portfolio from the admin account", async function () {
         // fail from non admin accounts
-        await expect(portfolioSub.connect(trader1).setTreasury(treasurySafe.address)).to.revertedWith("AccessControl:");
-        await expect(portfolioSub.connect(admin).setTreasury(treasurySafe.address)).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(trader1).setTreasury(treasurySafe.address)).to.be.revertedWith(/AccessControl:/);
+        await expect(portfolioSub.connect(admin).setTreasury(treasurySafe.address)).to.be.revertedWith(/AccessControl:/);
         // succeed from admin accounts
         await portfolioSub.grantRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), admin.address);
         await portfolioSub.connect(admin).setTreasury(treasurySafe.address);
         expect(await portfolioSub.getTreasury()).to.be.equal(treasurySafe.address);
         // fail for zero address
-        await expect(portfolioSub.connect(admin).setTreasury(ethers.constants.AddressZero)).to.revertedWith("P-OACC-02");
+        await expect(portfolioSub.connect(admin).setTreasury(ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroAddress");
     });
 
     it("Should set gas station address for Portfolio from the admin account", async function () {
 
         // fail from non admin accounts
-        await expect(portfolioSub.connect(trader1).setGasStation(gasStation.address)).to.revertedWith("AccessControl:");
-        await expect(portfolioSub.connect(admin).setGasStation(gasStation.address)).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(trader1).setGasStation(gasStation.address)).to.be.revertedWith(/AccessControl:/);
+        await expect(portfolioSub.connect(admin).setGasStation(gasStation.address)).to.be.revertedWith(/AccessControl:/);
         // succeed from admin accounts
         await portfolioSub.grantRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), admin.address);
         await portfolioSub.connect(admin).setGasStation(gasStation.address);
         expect(await portfolioSub.getGasStation()).to.be.equal(gasStation.address);
         // fail for zero address
-        await expect(portfolioSub.connect(admin).setGasStation(ethers.constants.AddressZero)).to.revertedWith("P-OACC-02");
+        await expect(portfolioSub.connect(admin).setGasStation(ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroAddress");
     });
 
     it("Should set portfolio minter address for Portfolio from the admin account", async function () {
         const portfolioMinter = await f.deployPortfolioMinterMock(portfolioSub, "0x0200000000000000000000000000000000000001");
 
         // fail from non admin accounts
-        await expect(portfolioSub.connect(trader1).setPortfolioMinter(portfolioMinter.address)).to.revertedWith("AccessControl:");
-        await expect(portfolioSub.connect(admin).setPortfolioMinter(portfolioMinter.address)).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(trader1).setPortfolioMinter(portfolioMinter.address)).to.be.revertedWith(/AccessControl:/);
+        await expect(portfolioSub.connect(admin).setPortfolioMinter(portfolioMinter.address)).to.be.revertedWith(/AccessControl:/);
         // succeed from admin accounts
         await portfolioSub.grantRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), admin.address);
         await portfolioSub.connect(admin).setPortfolioMinter(portfolioMinter.address);
         expect(await portfolioSub.getPortfolioMinter()).to.be.equal(portfolioMinter.address);
         // fail for zero address
-        await expect(portfolioSub.connect(admin).setPortfolioMinter(ethers.constants.AddressZero)).to.revertedWith("P-OACC-02");
+        await expect(portfolioSub.connect(admin).setPortfolioMinter(ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroAddress");
     });
 
     it("Should set setPortfolioSubHelper address for Portfolio from the admin account", async function () {
         // fail from non admin accounts
-        await expect(portfolioSub.connect(trader1).setPortfolioSubHelper(portfolioSubHelper.address)).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(trader1).setPortfolioSubHelper(portfolioSubHelper.address)).to.be.revertedWith(/AccessControl:/);
         await portfolioSub.grantRole(await portfolioSub.DEFAULT_ADMIN_ROLE(), admin.address);
         // fail for zero address
-        await expect(portfolioSub.connect(admin).setPortfolioSubHelper(ethers.constants.AddressZero)).to.revertedWith("P-OACC-02");
+        await expect(portfolioSub.connect(admin).setPortfolioSubHelper(ethers.constants.AddressZero))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroAddress");
         // succeed from admin accounts
         await portfolioSub.connect(admin).setPortfolioSubHelper(portfolioSubHelper.address);
         expect(await portfolioSub.getPortfolioSubHelper()).to.be.equal(portfolioSubHelper.address);
@@ -309,7 +338,7 @@ describe("Portfolio Sub", () => {
         };
 
         // fail from non TradePairs addresses
-        await expect(portfolioSub.connect(trader1).addExecution(execution)).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(trader1).addExecution(execution)).to.be.revertedWith(/AccessControl:/);
 
 
     });
@@ -317,11 +346,12 @@ describe("Portfolio Sub", () => {
     it("Should fail adjustAvailable()", async function () {
         await portfolioSub.addToken(USDT, usdt.address, srcChainListOrgId, 6, 6, auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT); //Auction mode off
         // fail if caller is not tradePairs
-        await expect(portfolioSub.adjustAvailable(3, trader1.address, USDT, Utils.toWei('10'))).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.adjustAvailable(3, trader1.address, USDT, Utils.toWei('10'))).to.be.revertedWith(/AccessControl:/);
 
         await portfolioSub.grantRole(await portfolioSub.EXECUTOR_ROLE(), owner.address)
         //Send with invalid Tx  Only Tx 3 or 4 allowed
-        await expect(portfolioSub.adjustAvailable(0, owner.address, USDT, Utils.toWei('10'))).to.revertedWith("P-WRTT-02");
+        await expect(portfolioSub.adjustAvailable(0, owner.address, USDT, Utils.toWei('10')))
+            .to.be.revertedWithCustomError(portfolioSub, "UnsupportedTransactionType");
     });
 
 
@@ -419,7 +449,8 @@ describe("Portfolio Sub", () => {
         const tx_3:any = await tx.wait()
 
         // fail for account other then msg.sender
-        await expect(portfolioSub.connect(trader2).withdrawNative(trader1.address, Utils.toWei("100"))).to.be.revertedWith("P-OOWN-01");
+        await expect(portfolioSub.connect(trader2).withdrawNative(trader1.address, Utils.toWei("100")))
+            .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedSender");
 
         // fail for amount too big
         //await expect(portfolioSub.connect(trader1).withdrawNative(trader1.address, Utils.toWei("300"))).to.be.revertedWith("P-TFNE-01");
@@ -515,7 +546,7 @@ describe("Portfolio Sub", () => {
             gasLimit: gas,
             gasPrice: gasPrice
         }))
-        .to.be.revertedWith("P-BLTH-01");
+        .to.be.revertedWithCustomError(portfolioSub, "InsufficientGasTankBalance");
 
         // console.log (Utils.formatUnits(initial_amount.sub(total).sub(gasThreshold),18))
 
@@ -547,7 +578,7 @@ describe("Portfolio Sub", () => {
         await expect(portfolioSub.depositNative(trader1.address, 0, {
             value: Utils.parseUnits("0.5", 18)
         }))
-        .to.be.revertedWith("P-OOWN-02");
+        .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedSender");
 
         // succeed
         await portfolioSub.connect(trader1).depositNative(trader1.address, 0, {
@@ -567,7 +598,7 @@ describe("Portfolio Sub", () => {
 
         // fail sender is not self or has msg sender role
         await expect(portfolioSub.withdrawNative(trader1.address, Utils.parseUnits("0.2", 18)))
-        .to.be.revertedWith("P-OOWN-01");
+        .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedSender");
 
         // deposit first do we can withdraw
 
@@ -633,7 +664,7 @@ describe("Portfolio Sub", () => {
             gasLimit: gas,
             gasPrice: gasPrice
         }))
-        .to.be.revertedWith("P-OOWN-02");
+        .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedSender");
     })
 
     it("Should not deposit native tokens from subnet if it is not allowed", async () => {
@@ -656,7 +687,7 @@ describe("Portfolio Sub", () => {
             gasLimit: gas,
             gasPrice: gasPrice
         }))
-        .to.be.revertedWith("P-NTDP-01");
+        .to.be.revertedWithCustomError(portfolioSub, "DepositsPaused");
     })
 
     it("Should get gas Token with autoGas using erc20 (ALOT not available)", async () => {
@@ -676,7 +707,7 @@ describe("Portfolio Sub", () => {
         const params =await portfolioSub.bridgeParams(USDT);
         expect(params.gasSwapRatio).to.equal(Utils.parseUnits(gasSwapRatioUsdt.toString(), token_decimals));
         expect(params.fee).to.equal(Utils.parseUnits(bridgeFee.toString(), token_decimals));
-        expect(params.usedForGasSwap).to.equal(true); // always false in the mainnet
+        expect(params.usedForGasSwap).to.equal(true);
 
         // await f.printTokens([portfolioMain], portfolioSub, portfolioBridgeSub);
 
@@ -728,11 +759,11 @@ describe("Portfolio Sub", () => {
         // fail due to paused portfolio
         await portfolioSub.pause()
         await expect(portfolioSub.connect(other2).autoGas(other2.address, USDT, { gasLimit: 200000, maxFeePerGas }))
-            .to.revertedWith("Pausable: paused");
+            .to.be.revertedWith("Pausable: paused");
         await portfolioSub.unpause()
 
         // fail due to missing EXECUTOR_ROLE
-        await expect(portfolioSub.connect(other2).autoGas(other2.address, USDT, { gasLimit: 200000, maxFeePerGas })).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(other2).autoGas(other2.address, USDT, { gasLimit: 200000, maxFeePerGas })).to.be.revertedWith(/AccessControl:/);
         await portfolioSub.grantRole(await portfolioSub.EXECUTOR_ROLE(), other2.address);
         expect(await portfolioSub.hasRole(await portfolioSub.EXECUTOR_ROLE(), other2.address)).to.be.equal(true);
 
@@ -791,7 +822,7 @@ describe("Portfolio Sub", () => {
     it("Should get gas Token with autoGas using Alot ", async () => {
         const { other2 } = await f.getAccounts();
 
-        //Set GasStation Gas Amount to 0.5 instead of 0.1
+        //Set GasStation Gas Amount to 0.5 instead of 0.1 ALOT
         await expect(gasStation.setGasAmount(ethers.utils.parseEther("0.5")))
         .to.emit(gasStation, "GasAmountChanged")
         const alotDepositAmount = Utils.parseUnits(deposit_amount, alot_decimals)
@@ -836,7 +867,7 @@ describe("Portfolio Sub", () => {
 
         const alotSwappedAmnt = (await portfolioSub.bridgeParams(ALOT)).gasSwapRatio.mul(gasDeposited).div(BigNumber.from(10).pow(18))
 
-        await expect(portfolioSub.connect(other2).autoGas(other2.address, ALOT, {gasLimit: 200000, maxFeePerGas})).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(other2).autoGas(other2.address, ALOT, {gasLimit: 200000, maxFeePerGas})).to.be.revertedWith(/AccessControl:/);
         await portfolioSub.grantRole(await portfolioSub.EXECUTOR_ROLE(), other2.address);
         expect(await portfolioSub.hasRole(await portfolioSub.EXECUTOR_ROLE(), other2.address)).to.be.equal(true);
 
@@ -981,7 +1012,7 @@ describe("Portfolio Sub", () => {
         newBalance = ethers.utils.parseEther('0.35');
         await f.setHardhatBalance(other2, newBalance);
 
-        await expect(portfolioSub.connect(other2).autoGas(other2.address, USDT, {gasLimit: 200000, maxFeePerGas})).to.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(other2).autoGas(other2.address, USDT, {gasLimit: 200000, maxFeePerGas})).to.be.revertedWith(/AccessControl:/);
         await portfolioSub.grantRole(await portfolioSub.EXECUTOR_ROLE(), other2.address);
         expect(await portfolioSub.hasRole(await portfolioSub.EXECUTOR_ROLE(), other2.address)).to.be.equal(true);
 
@@ -1131,7 +1162,7 @@ describe("Portfolio Sub", () => {
         expect((await portfolioSub.getBalance(other2.address, ALOT)).total).to.equal(alotTransferAmnt.mul(3).sub(totalGasDeposited.mul(2)));
         // No impact on treasury nor the GasStation
         expect((await portfolioSub.getBalance(treasurySafe.address, ALOT)).total).to.equal(0);
-        expect(gasStationBeforeBal.sub(await ethers.provider.getBalance(gasStation.address))).to.equal(0);
+        expect(gasStationBeforeBal.sub(await ethers.provider.getBalance(gasStation.address))).to.equal(0)
 
 
     })
@@ -1249,21 +1280,21 @@ describe("Portfolio Sub", () => {
         expect((await portfolioSub.getBalance(trader2.address, AVAX)).total).to.equal(ethers.BigNumber.from(0));
 
         await expect(portfolioSub.connect(other1).transferToken(other1.address, AVAX, Utils.toWei(deposit_amount)))
-        .to.be.revertedWith("P-DOTS-01");
+        .to.be.revertedWithCustomError(portfolioSub, "SameOriginAndDestination");
 
         await expect(portfolioSub.connect(other1).transferToken(trader2.address, NOT_EXISTING_TOKEN, Utils.toWei(deposit_amount)))
-        .to.be.revertedWith("P-ETNS-01");
+        .to.be.revertedWithCustomError(portfolioSub, "TokenNotSupported");
 
         await expect(portfolioSub.connect(other1).depositNative(other1.address, 0, {
             value: Utils.toWei("0")
-        })).to.be.revertedWith("P-TNEF-01");
+        })).to.be.revertedWithCustomError(portfolioSub, "InsufficientFeeCoverage");
 
         await expect(portfolioSub.connect(other1).transferToken(trader2.address, AVAX, Utils.toWei(deposit_amount).add(1)))
-        .to.be.revertedWith("P-AFNE-02");
+        .to.be.revertedWithCustomError(portfolioSub, "InsufficientAvailableBalance");
 
         await portfolioSub.setAuctionMode(AVAX, 2);
         await expect(portfolioSub.connect(other1).transferToken(trader2.address, AVAX, Utils.toWei(deposit_amount)))
-        .to.be.revertedWith("P-AUCT-01");
+        .to.be.revertedWithCustomError(portfolioSub, "AuctionNotFinalized");
         await portfolioSub.setAuctionMode(AVAX, 0);
 
         await portfolioSub.connect(other1).transferToken(trader2.address, AVAX, Utils.toWei(deposit_amount));
@@ -1275,7 +1306,7 @@ describe("Portfolio Sub", () => {
 
     it("Should add and remove ERC20 token to portfolio sub", async () => {
         // fail for non-admin
-        await expect(portfolioSub.connect(other1).addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT)).to.be.revertedWith("AccessControl:");
+        await expect(portfolioSub.connect(other1).addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT)).to.be.revertedWith(/AccessControl:/);
         // succeed for admin
         await portfolioSub.addToken(USDT, usdt.address, srcChainListOrgId, await usdt.decimals(), await usdt.decimals(), auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),USDT); //Auction mode off
         const tokens = await portfolioSub.getTokenList();
@@ -1283,7 +1314,7 @@ describe("Portfolio Sub", () => {
 
         await expect(portfolioSub["removeToken(bytes32,uint32,bytes32)"](USDT, srcChainListOrgId,USDT)).to.be.revertedWith("Pausable: not paused");
         await portfolioSub.pause();
-        await expect(portfolioSub.connect(other1)["removeToken(bytes32,uint32,bytes32)"](USDT, srcChainListOrgId,USDT)).to.be.revertedWith("AccessControl: account");
+        await expect(portfolioSub.connect(other1)["removeToken(bytes32,uint32,bytes32)"](USDT, srcChainListOrgId,USDT)).to.be.revertedWith(/AccessControl:/);
 
         await expect(portfolioSub["removeToken(bytes32,uint32,bytes32)"](USDT, srcChainListOrgId,USDT))
         .to.emit(portfolioSub, "ParameterUpdated")
@@ -1304,7 +1335,8 @@ describe("Portfolio Sub", () => {
 
         expect((await portfolioSub.getBalance(other1.address, USDT)).total.toString()).to.equal(Utils.parseUnits("100", token_decimals));
         await portfolioSub.pause();
-        await expect(portfolioSub["removeToken(bytes32,uint32,bytes32)"](USDT, srcChainListOrgId,USDT)).to.be.revertedWith("P-TTNZ-01");
+        await expect(portfolioSub["removeToken(bytes32,uint32,bytes32)"](USDT, srcChainListOrgId,USDT))
+            .to.be.revertedWithCustomError(portfolioSub, "NonZeroBalance");
     });
 
 
@@ -1429,7 +1461,9 @@ describe("Portfolio Sub", () => {
         // so to test must call directly from portfolioBridgeSub
         await portfolioBridgeSub.grantRole(await portfolioBridgeSub.BRIDGE_USER_ROLE(), owner.address);
         await portfolioBridgeSub.pause();
-        await expect(portfolioBridgeSub.removeToken(USDT, cChain.chainListOrgId, subnet_symbol_bytes32)).to.be.revertedWith("PB-INVZ-01");
+        await expect(
+            portfolioBridgeSub.removeToken(USDT, cChain.chainListOrgId, subnet_symbol_bytes32)
+        ).to.be.revertedWithCustomError(portfolioBridgeSub, "NonZeroInventory");
         await portfolioBridgeSub.unpause();
 
         // withdraw with subnet symbol to the default destination (cchain)
@@ -1468,7 +1502,8 @@ describe("Portfolio Sub", () => {
                        "{\"internalType\":\"string\",\"name\":\"_organization\",\"type\":\"string\"}]," +
                        "\"name\":\"addMyContract\",\"outputs\":[],\"stateMutability\":\"nonpayable\",\"type\":\"function\"}]";
                        const contract = new ethers.Contract(portfolioSub.address, bogusAbi, owner);
-        await expect(contract.addMyContract(trader2.address, "SCAMMER")).to.be.revertedWith("");
+        await expect(contract.addMyContract(trader2.address, "SCAMMER"))
+            .to.be.revertedWithCustomError(portfolioSub, "UnknownFunction");
     });
 
     it("Should use processXFerPayload() correctly", async () => {
@@ -1487,22 +1522,25 @@ describe("Portfolio Sub", () => {
 
         // fail for non-admin
         await expect(portfolioSub.connect(trader2).processXFerPayload(xfer))
-            .to.be.revertedWith("AccessControl:");
+            .to.be.revertedWith(/AccessControl:/);
 
         // make owner part of PORTFOLIO_BRIDGE_ROLE on PortfolioSub
         await portfolioSub.grantRole(await portfolioSub.PORTFOLIO_BRIDGE_ROLE(), owner.address)
 
         // processing of withdraw messages will fail on subnet
 
-        await expect(portfolioSub.processXFerPayload(xfer)).to.be.revertedWith("P-PTNS-01");
+        await expect(portfolioSub.processXFerPayload(xfer))
+            .to.be.revertedWithCustomError(portfolioSub, "UnsupportedTransactionType");
 
         // fail with 0 quantity
         xfer.quantity = 0;
-        await expect(portfolioSub.processXFerPayload(xfer)).to.be.revertedWith("P-ZETD-01");
+        await expect(portfolioSub.processXFerPayload(xfer))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroAmount");
         // fail due to non existent token
         xfer.quantity = Utils.toWei("0.01");
         xfer.symbol = Utils.fromUtf8("NOT_EXISTING_TOKEN");
-        await expect(portfolioSub.processXFerPayload(xfer)).to.be.revertedWith("P-ETNS-01");
+        await expect(portfolioSub.processXFerPayload(xfer))
+            .to.be.revertedWithCustomError(portfolioSub, "TokenNotSupported");
 
         // try as many path ways as possible making sure they don't revert
         xfer.transaction = 1;  // DEPOSIT
@@ -1567,7 +1605,8 @@ describe("Portfolio Sub", () => {
         expect(tokenList.length).to.be.equal(2);
 
         // fail with decimals 0 token
-        await expect(portfolioSub.addToken(SYMBOL, t.address, srcChainListOrgId, 0, 0, auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),SYMBOL)).to.be.revertedWith("P-CNAT-01");
+        await expect(portfolioSub.addToken(SYMBOL, t.address, srcChainListOrgId, 0, 0, auctionMode, '0', ethers.utils.parseUnits('0.5',token_decimals),SYMBOL))
+            .to.be.revertedWithCustomError(portfolioSub, "ZeroDecimalsNotAllowed");
         // check AVAX
         tokenList = await portfolioSub.getTokenList();
         expect(tokenList.includes(AVAX)).to.be.true;
@@ -1584,7 +1623,7 @@ describe("Portfolio Sub", () => {
         // Token also removed from PBridgeSub
         expect(await portfolioBridgeSub.getTokenList()).to.not.include(Utils.fromUtf8("AVAX" + srcChainListOrgId));
 
-        // succeed removing AVAX
+        // succeed removing SYMBOL
         await portfolioSub["removeToken(bytes32,uint32,bytes32)"](SYMBOL, srcChainListOrgId, SYMBOL);
         tokenList = await portfolioSub.getTokenList();
         expect(tokenList.includes(SYMBOL)).to.be.false;
@@ -1595,10 +1634,120 @@ describe("Portfolio Sub", () => {
     it("Should fail to bulkTransferTokens", async () => {
         const native = "ALOT";
         const SYMBOL = Utils.fromUtf8(native);
-        await expect(portfolioSub.bulkTransferTokens(trader1.address, trader2.address, [], [])).to.be.revertedWith("P-OOWN-03");
-        await expect(portfolioSub.bulkTransferTokens(owner.address, owner.address, [], [])).to.be.revertedWith("P-DOTS-01");
-        await expect(portfolioSub.bulkTransferTokens(owner.address, trader1.address, [SYMBOL], [])).to.be.revertedWith("P-ARLM-01");
-        await expect(portfolioSub.bulkTransferTokens(owner.address, trader1.address, [Utils.fromUtf8("MOCK")], [0])).to.be.revertedWith("P-ETNS-01");
+        await expect(portfolioSub.bulkTransferTokens(trader1.address, trader2.address, [], []))
+            .to.be.revertedWithCustomError(portfolioSub, "UnauthorizedSender");
+        await expect(portfolioSub.bulkTransferTokens(owner.address, owner.address, [Utils.fromUtf8("MOCK")], [0]))
+            .to.be.revertedWithCustomError(portfolioSub, "SameOriginAndDestination");
+        await expect(portfolioSub.bulkTransferTokens(owner.address, trader1.address, [], []))
+            .to.be.revertedWithCustomError(portfolioSub, "ArrayLengthMismatch");
+        await expect(portfolioSub.bulkTransferTokens(owner.address, trader1.address, [SYMBOL], []))
+            .to.be.revertedWithCustomError(portfolioSub, "ArrayLengthMismatch");
+        await expect(portfolioSub.bulkTransferTokens(owner.address, trader1.address, [Utils.fromUtf8("MOCK")], [0]))
+            .to.be.revertedWithCustomError(portfolioSub, "TokenNotSupported");
+    });
+
+    describe("Branch Coverage — Else & Guard Paths", () => {
+        it("Covers _autoGas else branches: empty GasStation & insufficient swap token balance", async () => {
+            const { other2 } = await f.getAccounts();
+
+            // Register USDT with usedForGasSwap = true (gasSwapRatio = 5 => amountToSwap = 0.5 USDT for 0.1 ALOT)
+            await f.addToken(portfolioMain, portfolioSub, usdt, 5, 0, true);
+            await portfolioSub.grantRole(await portfolioSub.EXECUTOR_ROLE(), owner.address);
+
+            // 1) Branch: `amountToSwap <= traderAssets[_symbol].available` == FALSE
+            // GasStation has 100 ALOT, amountToSwap = 0.5 USDT, but other2 has only 0.1 USDT (< 0.5 USDT) in portfolio
+            await usdt.mint(trader1.address, Utils.parseUnits("10", token_decimals));
+            await f.depositToken(portfolioMain, trader1, usdt, token_decimals, USDT, "10", 0);
+            // Pre-fund other2 wallet so transferToken doesn't autoGas, send 0.1 USDT, then zero wallet
+            await f.setHardhatBalance(other2, Utils.toWei("1"));
+            await portfolioSub.connect(trader1).transferToken(other2.address, USDT, Utils.parseUnits("0.1", token_decimals));
+            await f.setHardhatBalance(other2, BigNumber.from(0));
+
+            const gsBalBefore = await ethers.provider.getBalance(gasStation.address);
+            await portfolioSub.autoGas(other2.address, USDT);
+            // Skipped swap because 0.5 USDT > 0.1 USDT available
+            expect(await ethers.provider.getBalance(other2.address)).to.equal(0);
+            expect(await ethers.provider.getBalance(gasStation.address)).to.equal(gsBalBefore);
+
+            // 2) Branch: `address(gasStation).balance >= gasAmount` == FALSE
+            // Drain GasStation native balance to 0, then call autoGas
+            await ethers.provider.send("hardhat_setBalance", [gasStation.address, "0x0"]);
+            await portfolioSub.autoGas(other2.address, USDT);
+            expect(await ethers.provider.getBalance(other2.address)).to.equal(0);
+
+            // Restore GasStation balance
+            await ethers.provider.send("hardhat_setBalance", [gasStation.address, gsBalBefore.toHexString()]);
+        });
+
+        it("Covers getBalances multi-page pagination (: pageSize and exact multiple of 50)", async () => {
+            // Currently 2 tokens exist (ALOT, AVAX). Add 48 virtual tokens => 50 total (exact multiple of pageSize=50)
+            for (let i = 1; i <= 48; i++) {
+                const sym = `TK${i}`;
+                const fakeAddr = ethers.utils.hexZeroPad(ethers.utils.hexlify(1000 + i), 20);
+                await f.addTokenToPortfolioSub(portfolioSub, sym, sym, fakeAddr, 18, srcChainListOrgId, 0.5);
+            }
+            expect((await portfolioSub.getTokenList()).length).to.equal(50);
+
+            // With 50 tokens and _pageNo = 1: maxPageNo = 1, nbrOfTokens % 50 == 0 => hits `: pageSize` (50) branch
+            let res = await portfolioSub.getBalances(trader1.address, 1);
+            expect(res.symbols.length).to.equal(50);
+
+            // Add 51st token => maxPageNo = 2:
+            //   - _pageNo = 1: _pageNo != maxPageNo => hits `: pageSize` (50)
+            //   - _pageNo = 2: _pageNo == maxPageNo && 51 % 50 != 0 => hits `nbrOfTokens % pageSize` (1)
+            const fake51 = ethers.utils.hexZeroPad(ethers.utils.hexlify(2000), 20);
+            await f.addTokenToPortfolioSub(portfolioSub, "TK51", "TK51", fake51, 18, srcChainListOrgId, 0.5);
+            expect((await portfolioSub.getTokenList()).length).to.equal(51);
+
+            res = await portfolioSub.getBalances(trader1.address, 1);
+            expect(res.symbols.length).to.equal(50);
+
+            res = await portfolioSub.getBalances(trader1.address, 2);
+            expect(res.symbols.length).to.equal(1);
+        });
+
+        it("Covers whenNotPaused on 7-arg withdrawToken and bulkTransferTokens", async () => {
+            const { cChain } = f.getChains();
+            await portfolioSub.pause();
+
+            // 7-arg withdrawToken(address,bytes32,bytes32,uint256,uint8,uint32,bytes1) whenPaused
+            await expect(
+                portfolioSub
+                    .connect(trader1)
+                    ["withdrawToken(address,bytes32,bytes32,uint256,uint8,uint32,bytes1)"](
+                        trader1.address,
+                        Utils.addressToBytes32(trader1.address),
+                        AVAX,
+                        Utils.toWei("1"),
+                        0,
+                        cChain.chainListOrgId,
+                        "0x00"
+                    )
+            ).to.be.revertedWith("Pausable: paused");
+
+            // bulkTransferTokens whenPaused
+            await expect(
+                portfolioSub.connect(trader1).bulkTransferTokens(trader1.address, trader2.address, [AVAX], [1])
+            ).to.be.revertedWith("Pausable: paused");
+        });
+
+        it("Covers depositNative NativeTransferFailed branch when address(0) rejects value", async () => {
+            // Temporarily inject reverting runtime bytecode (PUSH1 0x00 PUSH1 0x00 REVERT) at address(0)
+            await ethers.provider.send("hardhat_setCode", [
+                ethers.constants.AddressZero,
+                "0x60006000fd",
+            ]);
+            try {
+                await expect(
+                    portfolioSub.connect(trader1).depositNative(trader1.address, 0, {
+                        value: Utils.toWei("1"),
+                    })
+                ).to.be.revertedWithCustomError(portfolioSub, "NativeTransferFailed");
+            } finally {
+                // Always clear code at address(0) immediately
+                await ethers.provider.send("hardhat_setCode", [ethers.constants.AddressZero, "0x"]);
+            }
+        });
     });
 
 });

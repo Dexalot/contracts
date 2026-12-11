@@ -22,7 +22,7 @@ contract TokenVestingCloneable is OwnableUpgradeable {
     using SafeERC20Upgradeable for IERC20MetadataUpgradeable;
 
     // version
-    bytes32 public constant VERSION = bytes32("1.0.3");
+    bytes32 public constant VERSION = bytes32("1.0.5");
 
     event TokensReleased(address token, uint256 amount);
     event TokenVestingRevoked(address token);
@@ -240,32 +240,39 @@ contract TokenVestingCloneable is OwnableUpgradeable {
     }
 
     /**
-     * @notice User must give two approvals for the vesting and portfolio contracts before calling this function.
-     * @dev Transfers vested tokens to Portfolio.
+     * @notice Transfers vested TGE tokens to the beneficiary's Portfolio balance on Dexalot L1.
+     * @dev Requires this vesting contract to have `ON_BEHALF_ROLE` on `PortfolioMain`.
      * @param token ERC20 token which is being vested.
      */
     function releaseToPortfolio(IERC20MetadataUpgradeable token) external {
+        require(msg.sender == _beneficiary, "TVC-OOBN-01");
         require(canFundPortfolio(_beneficiary), "TVC-OPDA-01");
 
         uint256 unreleased = _releasableAmount(token);
         require(unreleased > 0, "TVC-NTAD-02");
-
         if (_releasedPercentage[address(token)] == 0) {
-            string memory symbolStr = IERC20MetadataUpgradeable(token).symbol();
+            string memory symbolStr = token.symbol();
             bytes32 symbol = UtilsLibrary.stringToBytes32(symbolStr);
+            require(address(_portfolio.getToken(symbol)) == address(token), "TVC-TKNM-01");
 
             _releasedPercentage[address(token)] = _vestedByPercentage(token);
-
-            _released[address(token)] = _released[address(token)] + unreleased;
+            _released[address(token)] += unreleased;
 
             emit TokensReleased(address(token), unreleased);
 
-            token.safeTransfer(_beneficiary, unreleased);
-
-            _portfolio.depositTokenFromContract(_beneficiary, symbol, unreleased);
+            uint256 current = token.allowance(address(this), address(_portfolio));
+            if (current < unreleased) {
+                if (current != 0) {
+                    token.safeApprove(address(_portfolio), 0);
+                }
+                token.safeApprove(address(_portfolio), unreleased);
+            }
+            _portfolio.depositToken(_beneficiary, symbol, unreleased, _portfolio.getDefaultBridgeProvider());
+            if (token.allowance(address(this), address(_portfolio)) != 0) {
+                token.safeApprove(address(_portfolio), 0);
+            }
         }
     }
-
     /**
      * @dev Allows the owner to revoke the vesting.
      * @notice Tokens already vested remain in the contract, the rest are returned to the owner.

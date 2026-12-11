@@ -79,27 +79,27 @@ describe("OrderBooks", () => {
 
   it("Should not allow matchTrade() from non-owners of OrderBooks", async () => {
     await expect(orderBooks.connect(other1).matchTrade(sellBook, Utils.toWei(`${sellPrices[0]}`), 1, 1))
-      .to.be.revertedWith("AccessControl:");
+      .to.be.revertedWith(/AccessControl:/);
   })
 
   it("Should not allow addOrder() from non-owners of OrderBooks", async () => {
     await expect(orderBooks.connect(other1).addOrder(sellBook, Utils.fromUtf8(sellIDs[0]), Utils.toWei(`${sellPrices[0]}`)))
-      .to.be.revertedWith("AccessControl:");
+      .to.be.revertedWith(/AccessControl:/);
   })
 
   it("Should not allow removeOrder() from non-owners of OrderBooks", async () => {
     await expect(orderBooks.connect(other1).removeOrder(sellBook, Utils.fromUtf8(sellIDs[0]), Utils.toWei(`${sellPrices[0]}`)))
-      .to.be.revertedWith("AccessControl:");
+      .to.be.revertedWith(/AccessControl:/);
   })
 
   it("Should not allow orderListExists() from non-owners of OrderBooks", async () => {
     await expect(orderBooks.connect(other1).orderListExists(sellBook, Utils.toWei(`${sellPrices[0]}`)))
-      .to.be.revertedWith("AccessControl:");
+      .to.be.revertedWith(/AccessControl:/);
   })
 
   it("Should not allow removeFirstOrder() from non-owners of OrderBooks", async () => {
     await expect(orderBooks.connect(other1).removeFirstOrder(sellBook, Utils.toWei(`${sellPrices[0]}`)))
-      .to.be.revertedWith("AccessControl:");
+      .to.be.revertedWith(/AccessControl:/);
   })
 
   it("Should return (0,0) from getNOrders() if n = 0 correctly", async () => {
@@ -283,7 +283,7 @@ describe("OrderBooks", () => {
 
   it("Should use addToOrderbooks() correctly", async function () {
     // fail for non-owner
-    await expect(orderBooks.connect(other1).addToOrderbooks(tradePairId)).to.be.revertedWith("AccessControl:");
+    await expect(orderBooks.connect(other1).addToOrderbooks(tradePairId)).to.be.revertedWith(/AccessControl:/);
     // succeed for owner
     await orderBooks.addToOrderbooks(tradePairId);
 
@@ -293,7 +293,7 @@ describe("OrderBooks", () => {
     const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 
     // fail for non-owner
-    await expect(orderBooks.connect(other1).setTradePairs(other1.address)).to.be.revertedWith("AccessControl:");
+    await expect(orderBooks.connect(other1).setTradePairs(other1.address)).to.be.revertedWith(/AccessControl:/);
     // succeed for owner
     await (expect(orderBooks.setTradePairs(other1.address)))
       .to.emit(orderBooks, "TradePairsSet")
@@ -329,3 +329,4 @@ describe("OrderBooks", () => {
     expect(await orderBooks.isNotCrossedBook(sBook, bBook)).to.be.false;
   });
 });
+

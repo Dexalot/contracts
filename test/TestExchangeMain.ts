@@ -58,8 +58,8 @@ describe("Exchange Main", function () {
     });
 
     beforeEach(async function () {
-        const portfolioContracts = await f.deployCompletePortfolio(true);
-        portfolio = portfolioContracts.portfolioMainnet;
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+        portfolio = portfolioContracts.portfolioMain;
         mainnetRFQAvax = portfolioContracts.mainnetRFQ;
 
         exchange = await f.deployExchangeMain(portfolio, mainnetRFQAvax)
@@ -83,11 +83,11 @@ describe("Exchange Main", function () {
             const token_decimals = 18;
 
             // fail for non-admin & Admin
-            await expect(exchange.connect(trader1).addToken(MOCK, mockToken.address,  token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith("AccessControl:");
-            await expect(exchange.addToken(MOCK, mockToken.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).addToken(MOCK, mockToken.address,  token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith(/AccessControl:/);
+            await expect(exchange.addToken(MOCK, mockToken.address, token_decimals, token_decimals, '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith(/AccessControl:/);
 
             await exchange.removeAdmin(auctionAdmin.address);
-            await expect(exchange.connect(auctionAdmin).addToken(MOCK, mockToken.address, token_decimals, token_decimals,  '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(auctionAdmin).addToken(MOCK, mockToken.address, token_decimals, token_decimals,  '0', ethers.utils.parseUnits('0.5',token_decimals))).to.be.revertedWith(/AccessControl:/);
 
             // succeed for auctionAdmin
             await exchange.addAuctionAdmin(auctionAdmin.address);
@@ -95,7 +95,7 @@ describe("Exchange Main", function () {
         });
 
         it("Should fail to pause mainnetrfq if not admin", async function () {
-            await expect(exchange.connect(trader1).pauseMainnetRfq(true)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).pauseMainnetRfq(true)).to.be.revertedWith(/AccessControl:/);
         });
 
         it("Should pause for upgrading", async function () {
@@ -107,7 +107,7 @@ describe("Exchange Main", function () {
 
         it("Should set and get mainnetRFQ contract address correctly", async function () {
             // fail for non admin account
-            await expect(exchange.connect(trader1).setMainnetRFQ(mainnetRFQAvax.address)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).setMainnetRFQ(mainnetRFQAvax.address)).to.be.revertedWith(/AccessControl:/);
             // succeed for admin account
             await exchange.setMainnetRFQ(mainnetRFQAvax.address);
             expect(await exchange.getMainnetRfq()).to.be.equal(mainnetRFQAvax.address);
@@ -115,7 +115,7 @@ describe("Exchange Main", function () {
 
 
         it("Should pause and unpause Portfolio & mainnetRFQ when out of synch", async function () {
-            await expect(mainnetRFQAvax.connect(trader1).pause()).to.be.revertedWith("AccessControl: account");
+            await expect(mainnetRFQAvax.connect(trader1).pause()).to.be.revertedWith(/AccessControl:/);
 
             await mainnetRFQAvax.grantRole(await mainnetRFQAvax.DEFAULT_ADMIN_ROLE(), owner.address);
             await mainnetRFQAvax.connect(owner).pause();
@@ -141,41 +141,5 @@ describe("Exchange Main", function () {
             expect(await portfolio.paused()).to.be.false;
             expect(await mainnetRFQAvax.paused()).to.be.false;
         });
-
-
-        it("Should set, check and remove trusted contract address ONLY from Auction Admin correctly", async function () {
-
-            const start = await f.latestTime() + 10000;
-            const cliff = 20000;
-            const duration = 120000;
-            const startPortfolioDeposits = start - 10000;
-            const revocable = true;
-            const percentage = 15;
-            const period = 0;
-            factory = await f.deployTokenVestingCloneFactory();
-            await factory.createTokenVesting(trader2.address, start, cliff, duration, startPortfolioDeposits,
-                revocable, percentage, period, portfolio.address, owner.address);
-            const count = await factory.count();
-            tokenVesting = TokenVestingCloneable.attach(await factory.getClone(count.sub(1)))
-
-
-            const auction_role_admin = await exchange.AUCTION_ADMIN_ROLE();
-            // ADD exchange as a default admin to portfolio,
-            await portfolio.grantRole(auction_role_admin, exchange.address)
-            // fail for non admin account
-            await expect(exchange.connect(trader1).addTrustedContract(tokenVesting.address, "TestingTrusted")).to.be.revertedWith("AccessControl:");
-            // succeed for auction admin account
-            //Add an auction admin to Exchange
-            await exchange.addAuctionAdmin(auctionAdmin.address)
-            await exchange.connect(auctionAdmin).addTrustedContract(tokenVesting.address, "TestingTrusted");
-            expect(await exchange.isTrustedContract(tokenVesting.address)).to.be.true;
-            // REMOVE
-            // fail for non admin account
-            await expect(exchange.connect(trader1).removeTrustedContract(tokenVesting.address)).to.be.revertedWith("AccessControl:");
-            // succeed for admin account
-            await exchange.connect(auctionAdmin).removeTrustedContract(tokenVesting.address);
-            expect(await exchange.isTrustedContract(tokenVesting.address)).to.be.false;
-        });
-
     });
 });

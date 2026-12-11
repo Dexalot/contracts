@@ -100,8 +100,8 @@ describe("Dexalot", () => {
         deploymentAccount = deploymentWallet.address;
         console.log("deploymentAccount =", deploymentAccount);
 
-        const portfolioContracts = await f.deployCompletePortfolio(true);
-        portfolioMain = portfolioContracts.portfolioMainnet;
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+        portfolioMain = portfolioContracts.portfolioMain;
         portfolio = portfolioContracts.portfolioSub;
         const alotMain =  portfolioContracts.alot;
 

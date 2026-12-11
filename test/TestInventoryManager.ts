@@ -50,10 +50,10 @@ describe("InventoryManager", () => {
     // deploy upgradeable contract
     inventoryManager = portfolioContracts.inventoryManager;
     portfolioSub = portfolioContracts.portfolioSub;
-    portfolioAvax = portfolioContracts.portfolioAvax;
-    portfolioArb = portfolioContracts.portfolioArb;
-    portfolioGun = portfolioContracts.portfolioGun;
-    portfolioBase = portfolioContracts.portfolioBase;
+    portfolioAvax = portfolioContracts.portfolioAvax.portfolioMain;
+    portfolioArb = portfolioContracts.portfolioArb.portfolioMain;
+    portfolioGun = portfolioContracts.portfolioGun.portfolioMain;
+    portfolioBase = portfolioContracts.portfolioBase.portfolioMain;
     portfolioBridgeSub = portfolioContracts.portfolioBridgeSub;
     portfolioSubHelper = portfolioContracts.portfolioSubHelper;
 
@@ -100,25 +100,25 @@ describe("InventoryManager", () => {
     const xChainTx = {traderaddress:ethers.constants.AddressZero, symbol: ethers.constants.HashZero, symbolId:ethers.constants.HashZero, quantity: 0};
     await expect(
       inventoryManager.increment(xChainTx)
-    ).to.be.revertedWith("AccessControl:");
+    ).to.be.revertedWith(/AccessControl:/);
     await expect(
       inventoryManager.decrement(xChainTx)
-    ).to.be.revertedWith("AccessControl:");
+    ).to.be.revertedWith(/AccessControl:/);
     await expect(inventoryManager.remove(ethers.constants.HashZero, ethers.constants.HashZero)).to.be.revertedWith(
-      "AccessControl:"
+      /AccessControl:/
     );
     // await expect(inventoryManager.convertSymbol(ethers.constants.HashZero, ethers.constants.HashZero, ethers.constants.HashZero))
-    // .to.be.revertedWith("AccessControl:");
+    // .to.be.revertedWith(/AccessControl:/);
   });
 
   // it("Should fail to set inventory if not Admin", async function () {
-  //   await expect(inventoryManager.connect(trader1).setInventoryBySymbolId([], [])).to.be.revertedWith("AccessControl:");
+  //   await expect(inventoryManager.connect(trader1).setInventoryBySymbolId([], [])).to.be.revertedWith(/AccessControl:/);
   // });
 
   it("Should fail to set PortfolioBridgeSub if not Admin", async function () {
     await expect(
       inventoryManager.connect(trader1).updatePortfolioBridgeSub(ethers.constants.AddressZero)
-    ).to.be.revertedWith("AccessControl:");
+    ).to.be.revertedWith(/AccessControl:/);
   });
 
   it("Should fail to set PortfolioBridgeSub as an empty address", async function () {
@@ -140,11 +140,11 @@ describe("InventoryManager", () => {
   });
 
   it("Should fail to update future K if not Admin", async function () {
-    await expect(inventoryManager.connect(trader1).updateFutureK(0, 0)).to.be.revertedWith("AccessControl:");
+    await expect(inventoryManager.connect(trader1).updateFutureK(0, 0)).to.be.revertedWith(/AccessControl:/);
   });
 
   it("Should fail to update K if not Admin", async function () {
-    await expect(inventoryManager.connect(trader1).updateK()).to.be.revertedWith("AccessControl:");
+    await expect(inventoryManager.connect(trader1).updateK()).to.be.revertedWith(/AccessControl:/);
   });
 
   it("Should fail to update future K if new K less than min", async function () {
@@ -204,7 +204,7 @@ describe("InventoryManager", () => {
   it("Should fail to update scaling factor if not Admin", async function () {
     await expect(
       inventoryManager.connect(trader1).setScalingFactors([ethers.constants.HashZero], [0])
-    ).to.be.revertedWith("AccessControl:");
+    ).to.be.revertedWith(/AccessControl:/);
   });
 
   it("Should fail to update scaling factor for non present token", async function () {
@@ -221,7 +221,7 @@ describe("InventoryManager", () => {
   it("Should fail to remove scaling factor if not Admin", async function () {
     await expect(
       inventoryManager.connect(trader1).removeScalingFactors([ethers.constants.HashZero])
-    ).to.be.revertedWith("AccessControl:");
+    ).to.be.revertedWith(/AccessControl:/);
   });
 
   it("Should fail to remove scaling factor for present token", async function () {

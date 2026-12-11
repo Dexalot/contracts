@@ -3,8 +3,11 @@
 pragma solidity ^0.8.17;
 
 import "@openzeppelin/contracts/utils/Strings.sol";
+import "@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol";
 
 import "../interfaces/ITradePairs.sol";
+import "./DexalotErrors.sol";
+import "./PortfolioBridgeErrors.sol";
 
 /**
  * @title Common utility functions used across Dexalot's smart contracts.
@@ -16,6 +19,13 @@ import "../interfaces/ITradePairs.sol";
 // Copyright 2022 Dexalot.
 
 library UtilsLibrary {
+    enum NativeTransferError {
+        DEFAULT,
+        NATIVE_REFUND_FAILED,
+        FEE_REFUND_FAILED,
+        FEE_REFUND_FAILED_2
+    }
+
     /**
      * @notice  Checks the validity of price and quantity given the evm and display decimals.
      * @param   _value  price or quantity
@@ -111,6 +121,7 @@ library UtilsLibrary {
     function floor(uint256 _a, uint256 _m) internal pure returns (uint256) {
         return (_a / 10 ** _m) * 10 ** _m;
     }
+
     /**
      * @notice  Returns the commission to be paid.
      * @param   _amount  token quantity being swapped
@@ -218,6 +229,69 @@ library UtilsLibrary {
     }
 
     /**
+     * @notice Scales a token quantity between `_fromDecimals` and `_toDecimals`
+     * @param _quantity Amount to scale
+     * @param _fromDecimals Source decimal precision
+     * @param _toDecimals Target decimal precision
+     * @return uint256 Scaled token quantity
+     */
+    function scaleQuantity(uint256 _quantity, uint8 _fromDecimals, uint8 _toDecimals) internal pure returns (uint256) {
+        if (_fromDecimals == _toDecimals) {
+            return _quantity;
+        }
+        if (_fromDecimals > _toDecimals) {
+            return _quantity / (10 ** (_fromDecimals - _toDecimals));
+        }
+        return _quantity * (10 ** (_toDecimals - _fromDecimals));
+    }
+
+    /**
+     * @notice Reverts with `DexalotErrors.ZeroAddress()` if `_addr` is `address(0)`
+     * @param _addr Address to validate
+     */
+    function checkNonZero(address _addr) internal pure {
+        if (_addr == address(0)) revert DexalotErrors.ZeroAddress();
+    }
+
+    /**
+     * @notice Reverts with `DexalotErrors.ZeroAmount()` if `_amount` is `0`
+     * @param _amount Amount to validate
+     */
+    function checkNonZeroAmount(uint256 _amount) internal pure {
+        if (_amount == 0) revert DexalotErrors.ZeroAmount();
+    }
+
+    /**
+     * @notice Swap-and-pop helper removing the first occurrence of `_item` from `_arr`
+     * @param _arr Storage array of addresses
+     * @param _item Address element to remove
+     */
+    function removeFromAddressArray(address[] storage _arr, address _item) internal {
+        uint256 len = _arr.length;
+        for (uint256 i = 0; i < len; ) {
+            if (_arr[i] == _item) {
+                _arr[i] = _arr[len - 1];
+                _arr.pop();
+                break;
+            }
+            unchecked {
+                ++i;
+            }
+        }
+    }
+
+    /**
+     * @notice Re-throws raw revert returndata `_reason` from a failed external `try/catch`
+     * @param _reason Raw ABI-encoded revert payload
+     */
+    function bubbleRevert(bytes memory _reason) internal pure {
+        // solhint-disable-next-line no-inline-assembly
+        assembly {
+            revert(add(_reason, 0x20), mload(_reason))
+        }
+    }
+
+    /**
      * @notice  Returns the symbolId that consists of symbol+chainid
      * @param   _symbol  token symbol of an asset
      * @param   _srcChainId  chain id where the asset exists
@@ -227,6 +301,38 @@ library UtilsLibrary {
         id = stringToBytes32(string.concat(bytes32ToString(_symbol), Strings.toString(_srcChainId)));
     }
 
+    /**
+     * @notice Returns the maximum tolerated lending-protocol rounding dust for a token's decimals
+     * @dev 18-dec: 1e11 wei | 8-dec: 2 satoshis | 6-dec: 10 raw units
+     */
+    function maxRoundingDust(uint8 _decimals) internal pure returns (uint256) {
+        return _decimals > 8 ? 10 ** (_decimals - 7) : (_decimals == 8 ? 2 : 10);
+    }
+
+    function getBalance(address _token, address _account) internal view returns (uint256) {
+        return _token == address(0) ? _account.balance : IERC20Upgradeable(_token).balanceOf(_account);
+    }
+
+    function sendNative(address _to, uint256 _amount) internal {
+        sendNative(_to, _amount, NativeTransferError.DEFAULT);
+    }
+
+    function sendNative(address _to, uint256 _amount, NativeTransferError _errorType) internal {
+        // solhint-disable-next-line avoid-low-level-calls
+        (bool success, ) = _to.call{value: _amount}("");
+        if (!success) {
+            if (_errorType == NativeTransferError.NATIVE_REFUND_FAILED) {
+                revert DexalotErrors.NativeRefundFailed();
+            }
+            if (_errorType == NativeTransferError.FEE_REFUND_FAILED) {
+                revert PortfolioBridgeErrors.FeeRefundFailed();
+            }
+            if (_errorType == NativeTransferError.FEE_REFUND_FAILED_2) {
+                revert PortfolioBridgeErrors.FeeRefundFailed2();
+            }
+            revert DexalotErrors.NativeTransferFailed();
+        }
+    }
     // get quote amount
     /**
      * @notice  Returns the quote amount for a given price and quantity

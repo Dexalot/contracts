@@ -38,39 +38,54 @@ import {
     DexalotTokenOFTMinter,
     SolPortfolioBridgeMock,
     DexalotRouter,
-    OmniVaultRegistry,
+    OmniVaultManager,
     OmniVaultCreator,
     OmniVaultShare,
     OmniVaultExecutor,
-    OmniVaultExecutorMain,
+    OmniVaultExecutorSub,
     DexalotRFQ,
-    OmniVault,
     FeeCollector,
     BuybackVault,
-    AlotBurner
+    AlotBurner,
+    AaveYieldAdapter,
+    AvalancheYieldAdapter,
+    MockQiToken,
+    MockQiAvax,
+    MockAaveV3Pool,
+    MockPoolAddressesProvider,
+    MockAaveV4Hub,
+    MockAaveV4Spoke
 } from '../typechain-types'
 import { Options } from '@layerzerolabs/lz-v2-utilities'
 // import { NativeMinterMock } from "../typechain-types/contracts/mocks";
 
 // import { LZEndpointMock__factory, NativeMinterMock__factory } from "../typechain-types/factories/contracts/mocks";
 
-import { ethers, upgrades, deployments } from "hardhat";
+import { ethers, upgrades, deployments, artifacts} from "hardhat";
 import { BigNumber, Contract, ContractFactory, Wallet } from 'ethers';
+upgrades.silenceWarnings();
 
+const DEBUG = process.env.TEST_DEBUG === "true" || process.env.DEBUG === "1";
+const debugLog = (...args: any[]) => {
+    if (DEBUG) console.log(...args);
+};
 // Fuji details. Gunzilla chainListOrgId is madeup
-const cChain = { native: "AVAX", nativeBytes32: Utils.fromUtf8("AVAX"), evm_decimals:18, lzChainId: 10106, chainListOrgId: 43113 };
-const arbitrumChain = { native: "ETH", nativeBytes32: Utils.fromUtf8("ETH"), evm_decimals:18, lzChainId: 10231, chainListOrgId: 421614 };
-const gunzillaSubnet = { native: "GUN", nativeBytes32: Utils.fromUtf8("GUN"), evm_decimals: 18, lzChainId: 10236, chainListOrgId: 49321 };
+const cChain = { native: "AVAX", nativeBytes32: Utils.fromUtf8("AVAX"), evm_decimals:18, lzChainId: 10106, chainListOrgId: 43113, wrappedNative :"WAVAX" , wNativeBytes32: Utils.fromUtf8("WAVAX")};
+const arbitrumChain = { native: "ETH", nativeBytes32: Utils.fromUtf8("ETH"), evm_decimals:18, lzChainId: 10231, chainListOrgId: 421614 , wrappedNative :"WETH" , wNativeBytes32: Utils.fromUtf8("WETH")};
+const gunzillaSubnet = { native: "GUN", nativeBytes32: Utils.fromUtf8("GUN"), evm_decimals: 18, lzChainId: 10236, chainListOrgId: 49321 , wrappedNative :"WGUN" , wNativeBytes32: Utils.fromUtf8("WGUN")};
 // Adding the native token for base as ETHB otherwise it clashes with arbitrumChain.
-const baseChain = { native: "ETHB", nativeBytes32: Utils.fromUtf8("ETHB"), evm_decimals: 18, lzChainId: 10245, chainListOrgId: 84532 };
-const bnbChain = { native: "tBNB", nativeBytes32: Utils.fromUtf8("tBNB"), evm_decimals: 18, lzChainId: 10102, chainListOrgId: 97 };
-const solChain = { native: "SOL", nativeBytes32: Utils.fromUtf8("SOL"), evm_decimals: 9, lzChainId: 10168, chainListOrgId: 5459788 };
-const dexalotSubnet = { native: "ALOT", nativeBytes32: Utils.fromUtf8("ALOT"), evm_decimals: 18, lzChainId: 10118, chainListOrgId: 432201 };
+const baseChain = { native: "ETHB", nativeBytes32: Utils.fromUtf8("ETHB"), evm_decimals: 18, lzChainId: 10245, chainListOrgId: 84532, wrappedNative :"WETHB" , wNativeBytes32: Utils.fromUtf8("WETHB") };
+const bnbChain = { native: "BNB", nativeBytes32: Utils.fromUtf8("BNB"), evm_decimals: 18, lzChainId: 10102, chainListOrgId: 97, wrappedNative :"WBNB" , wNativeBytes32: Utils.fromUtf8("WBNB") };
+const solChain = { native: "SOL", nativeBytes32: Utils.fromUtf8("SOL"), evm_decimals: 9, lzChainId: 10168, chainListOrgId: 5459788, wrappedNative :"WSOL" , wNativeBytes32: Utils.fromUtf8("WSOL") };
+const dexalotSubnet = { native: "ALOT", nativeBytes32: Utils.fromUtf8("ALOT"), evm_decimals: 18, lzChainId: 10118, chainListOrgId: 432201 , wrappedNative :"WALOT" , wNativeBytes32: Utils.fromUtf8("WALOT")};
 const chainsArray = [cChain, arbitrumChain , baseChain, gunzillaSubnet, dexalotSubnet] //
 
 const lzBridge = 0;
 
-const maxGas = { PortfolioMain: 350000, PortfolioSub: 400000, MainnetRFQ: 150000 };
+const maxGas = { PortfolioMain: 400000, PortfolioSub: 400000, MainnetRFQ: 150000 };
+
+const isCoverage = Boolean((process.env as any).SOLIDITY_COVERAGE || (global as any).__SOLIDITY_COVERAGE_RUNNING);
+
 interface Signers {
     owner: SignerWithAddress,
     admin: SignerWithAddress,
@@ -83,8 +98,9 @@ interface Signers {
     other2: SignerWithAddress
 }
 
-interface PortfolioContracts {
-    portfolioMainnet: PortfolioMain,
+interface PortfolioAvaxContracts {
+    portfolioMain: PortfolioMain,
+    wrappedNative?: MockWrappedToken,
     portfolioSub: PortfolioSub,
     gasStation: GasStation,
     portfolioMinter: PortfolioMinterMock,
@@ -102,7 +118,13 @@ interface PortfolioContracts {
     alot: MockToken,
     feeCollector: FeeCollector,
     buybackVault: BuybackVault,
-    alotBurner: AlotBurner
+    alotBurner: AlotBurner,
+    avalancheYieldAdapter: AvalancheYieldAdapter,
+    mockQiAvax: MockQiAvax,
+    mockAaveV3Pool: MockAaveV3Pool,
+    mockAaveV3Provider: MockPoolAddressesProvider,
+    mockAaveV4Hub: MockAaveV4Hub,
+    mockAaveV4Spoke: MockAaveV4Spoke
 }
 
 interface FeeTreasuryContracts {
@@ -112,10 +134,10 @@ interface FeeTreasuryContracts {
 }
 
 interface MultiPortfolioContracts {
-    portfolioAvax: PortfolioMain,
-    portfolioArb: PortfolioMain,
-    portfolioGun: PortfolioMain,
-    portfolioBase: PortfolioMain,
+    portfolioAvax: PortfolioAvaxContracts,
+    portfolioArb:  PortfolioMainBundle,
+    portfolioGun:  PortfolioMainBundle,
+    portfolioBase: PortfolioMainBundle,
     portfolioSub: PortfolioSub,
     gasStation: GasStation,
     inventoryManager: InventoryManager,
@@ -144,14 +166,33 @@ interface MultiPortfolioContracts {
 }
 
 interface VaultContracts {
-    omniVaultRegistry: OmniVaultRegistry,
+    omniVaultRegistry: OmniVaultCreator,
     omniVaultCreator: OmniVaultCreator,
     omniVaultShare: OmniVaultShare,
     omniVaultExecutor: OmniVaultExecutor,
-    omniVaultExecutorMain: OmniVaultExecutorMain,
-    omniVault: OmniVault,
+    omniVaultExecutorMain: OmniVaultExecutor,
+    omniVault: OmniVaultManager,
     dexalotRFQ: DexalotRFQ
 }
+
+export interface AaveUnifiedYieldContracts {
+    aaveYieldAdapter: AaveYieldAdapter,
+    mockAavePool?: MockAaveV3Pool,
+    addressesProvider?: MockPoolAddressesProvider,
+    mockAaveV4Hub?: MockAaveV4Hub,
+    mockAaveV4Spoke?: MockAaveV4Spoke,
+    weth: MockWrappedToken,
+}
+
+interface PortfolioMainBundle {
+    portfolioMain: PortfolioMain,
+    wrappedNative?: MockWrappedToken,
+    aaveYieldAdapter?: AaveYieldAdapter,
+    mockAavePool?: MockAaveV3Pool,
+    mockAaveV4Hub?: MockAaveV4Hub,
+    mockAaveV4Spoke?: MockAaveV4Spoke
+}
+
 
 /*
     Dexalot global test deployments
@@ -232,22 +273,35 @@ export const deployPortfolioSubHelper = async (): Promise<PortfolioSubHelper> =>
     return portfolioSubHelper;
 }
 
-export const deployPortfolioMain = async (chainDetails:any): Promise<PortfolioMain> => {
-    const PortfolioMain = await ethers.getContractFactory("PortfolioMain") ;
+export const deployPortfolioMain = async (chainDetails: any, addWrappedNative = false): Promise<PortfolioMainBundle> => {
+    debugLog(`[Deploy] PortfolioMain (${chainDetails.native}, chainId=${chainDetails.chainListOrgId}, addWrappedNative=${addWrappedNative})...`);
+    const PortfolioMain = await ethers.getContractFactory("PortfolioMain");
     const portfolioMain: PortfolioMain = await upgrades.deployProxy(PortfolioMain, [chainDetails.nativeBytes32, chainDetails.chainListOrgId]) as PortfolioMain;
     const bannedAccounts: BannedAccounts = await deployBannedAccounts();
     await portfolioMain.setBannedAccounts(bannedAccounts.address);
+    debugLog(`[Deploy]   PortfolioMain deployed @ ${portfolioMain.address} | BannedAccounts @ ${bannedAccounts.address}`);
 
-    return portfolioMain;
+    let wrappedNative: MockWrappedToken | undefined;
+    if (addWrappedNative) {
+        wrappedNative = await deployMockWrappedToken(chainDetails.wrappedNative, chainDetails.evm_decimals);
+        // WrappedNative needs to be added to PortfolioMain with the proper address which will also set its gasSwapRatio to 0.1
+        await portfolioMain.addToken(chainDetails.wNativeBytes32, wrappedNative.address, chainDetails.evm_decimals, chainDetails.evm_decimals, '0', ethers.utils.parseUnits('0.1', chainDetails.evm_decimals));
+        await portfolioMain.setWrappedNative(chainDetails.wNativeBytes32);
+        debugLog(`[Deploy]   WrappedNative (${chainDetails.wrappedNative}) deployed & registered @ ${wrappedNative.address}`);
+    }
+
+    return { portfolioMain, wrappedNative };
 }
 
 export const deployPortfolioSub = async (native: string): Promise<PortfolioSub> => {
+    debugLog(`[Deploy] PortfolioSub (${native}, chainId=${dexalotSubnet.chainListOrgId})...`);
     const {feeSafe, treasurySafe } = await getAccounts();
 
     const PortfolioSub = await ethers.getContractFactory("PortfolioSub") ;
     const portfolioSub: PortfolioSub = await upgrades.deployProxy(PortfolioSub, [Utils.fromUtf8(native), dexalotSubnet.chainListOrgId]) as PortfolioSub;
     await portfolioSub.setFeeAddress(feeSafe.address);
     await portfolioSub.setTreasury(treasurySafe.address);
+    debugLog(`[Deploy]   PortfolioSub deployed @ ${portfolioSub.address}`);
     return portfolioSub;
 }
 
@@ -419,6 +473,9 @@ export const setRemoteBridges = async (
     bridge = 0
  ) => {
 
+    if (isCoverage) {
+        maxDestinationGas = 1_000_000;
+    }
     const options = Options.newOptions().addExecutorLzReceiveOption(maxDestinationGas, 0).toHex();
     const enforcedOptionsRemote = [0, 1, 2].map((i) => {return {
         options: options,
@@ -526,10 +583,8 @@ export const deployExchangeSub = async (portfolio: PortfolioSub, orderBooks: Ord
 
     await portfolio.grantRole(await portfolio.DEFAULT_ADMIN_ROLE(), exchangeSub.address);
 
-    await exchangeSub.setPortfolio(portfolio.address);
-
-    exchangeSub.addAdmin(admin.address);
-    exchangeSub.addAdmin(treasurySafe.address);
+    await exchangeSub.addAdmin(admin.address);
+    await exchangeSub.addAdmin(treasurySafe.address);
 
     await exchangeSub.addAuctionAdmin(treasurySafe.address);
 
@@ -571,40 +626,57 @@ export const deployTokenVestingCloneFactory = async (): Promise<TokenVestingClon
 
     return tokenVestingCloneFactory;
 }
+
 // Only deploys a mainnet & Dexalot subnet for dual chain testing
 // Default chain deployed is cChain
+// Also deploys AvalancheYieldAdapter (BENQI + Aave V4 router) for yield testing
 // Is also used for BnbChain & Subnet testing
-export const deployCompletePortfolio = async (addMainnetAlot= false, mockLzEndPoint=false, chain =cChain ): Promise<PortfolioContracts> => {
+export const deployCompleteAvaxPortfolio = async (addMainnetAlot= false): Promise<PortfolioAvaxContracts> => {
+    debugLog("\n=== [Deploy] deployCompleteAvaxPortfolio (C-Chain + Dexalot Subnet) ===");
     const gasSwap = { avax: 0.01, arb: 0.001, gun: 1 };
     const bridgeFee = { avax: "0", arb: "0", gun: "0" };
-    const portfolioMainnet = await deployPortfolioMain(chain);
+    const portfolioMainnetBundle = await deployPortfolioMain(cChain);
+    const portfolioMain = portfolioMainnetBundle.portfolioMain;
+
+    // Avalanche C-Chain (AvalancheYieldAdapter: BENQI + Aave V3 + Aave V4 router, wavax = AddressZero)
+    const { avalancheYieldAdapter, mockQiAvax, mockAaveV3Pool, mockAaveV3Provider, mockAaveV4Hub, mockAaveV4Spoke } =
+        await deployAvalancheYieldAdapter(portfolioMainnetBundle.portfolioMain, ethers.constants.AddressZero);
+    await portfolioMainnetBundle.portfolioMain.setYieldStakeBps(cChain.nativeBytes32, 8000); // 80% AVAX staked
+    debugLog(`[Deploy] C-Chain AVAX yieldStakeBps set to 8000`);
 
     const portfolioSub = await deployPortfolioSub(dexalotSubnet.native);
     const portfolioSubHelper = await deployPortfolioSubHelper();
     await portfolioSub.setPortfolioSubHelper(portfolioSubHelper.address);
+    debugLog(`[Deploy] PortfolioSubHelper deployed & wired @ ${portfolioSubHelper.address}`);
 
     await portfolioSubHelper.addAdminAccountForRates(await portfolioSub.feeAddress(), "Fee Address");
     await portfolioSubHelper.addAdminAccountForRates(await portfolioSub.getTreasury(), "Treasury Address");
 
-    const lzEndpointMainnet = await deployLZEndpoint(chain.lzChainId);
+    debugLog(`[Deploy] Deploying LZ Endpoints, LzV2Apps & PortfolioBridges (C-Chain <-> Subnet)...`);
+    const lzEndpointMainnet = await deployLZEndpoint(cChain.lzChainId);
     const lzEndpointSub = await deployLZEndpoint(dexalotSubnet.lzChainId);
 
     const lzV2AppMainnet = await deployLZV2App(lzEndpointMainnet);
-    const portfolioBridgeMainnet = await deployPortfolioBridge(lzV2AppMainnet, portfolioMainnet) as PortfolioBridgeMain;
+    const portfolioBridgeMainnet = await deployPortfolioBridge(lzV2AppMainnet, portfolioMain) as PortfolioBridgeMain;
     const lzV2AppSubnet = await deployLZV2App(lzEndpointSub);
     const portfolioBridgeSub = await deployPortfolioBridge(lzV2AppSubnet, portfolioSub) as PortfolioBridgeSub;
     const delayedTransfers = await deployDelayedTransfers(portfolioBridgeSub);
     await portfolioBridgeSub.setDelayedTransfer(delayedTransfers.address);
     const inventoryManager = await deployInventoryManager(portfolioBridgeSub);
     await portfolioBridgeSub.setInventoryManager(inventoryManager.address);
+    debugLog(`[Deploy]   BridgeMain @ ${portfolioBridgeMainnet.address} | BridgeSub @ ${portfolioBridgeSub.address}`);
+    debugLog(`[Deploy]   DelayedTransfers @ ${delayedTransfers.address} | InventoryManager @ ${inventoryManager.address}`);
 
-    await setRemoteBridges(portfolioBridgeMainnet, portfolioBridgeSub, lzEndpointMainnet, lzEndpointSub, lzV2AppMainnet, lzV2AppSubnet, chain, dexalotSubnet);
+    await setRemoteBridges(portfolioBridgeMainnet, portfolioBridgeSub, lzEndpointMainnet, lzEndpointSub, lzV2AppMainnet, lzV2AppSubnet, cChain, dexalotSubnet);
+    debugLog(`[Deploy] Remote bridges wired (C-Chain <-> Subnet)`);
 
-    await addMainnetNativeCoin(portfolioMainnet, portfolioSub, chain, gasSwap.avax, bridgeFee.avax);
+    await addMainnetNativeCoin(portfolioMain, portfolioSub, cChain, gasSwap.avax, bridgeFee.avax);
+    debugLog(`[Deploy] Native coin AVAX configured (gasSwap=${gasSwap.avax})`);
 
     const { other1, owner } = await getAccounts()
     const mainnetRFQ = await deployMainnetRFQ(other1, portfolioBridgeMainnet);
     const dexalotRouter = await deployDexalotRouter(owner, mainnetRFQ);
+    debugLog(`[Deploy] MainnetRFQ @ ${mainnetRFQ.address} | DexalotRouter @ ${dexalotRouter.address}`);
 
     const alot_token_symbol = "ALOT";
     const alot_token_decimals = 18;
@@ -613,15 +685,17 @@ export const deployCompletePortfolio = async (addMainnetAlot= false, mockLzEndPo
 
     if (addMainnetAlot) {
         //ALOT needs to be added to PortfolioMain with the proper address which will also set its gasSwapRatio to 1
-        await portfolioMainnet.addToken(ALOT, alot.address,  alot_token_decimals, alot_token_decimals, '0', ethers.utils.parseUnits('1', alot_token_decimals));
+        await portfolioMain.addToken(ALOT, alot.address,  alot_token_decimals, alot_token_decimals, '0', ethers.utils.parseUnits('1', alot_token_decimals));
         // ALOT is automatically added and its swap ratio set to 1 in the Portfoliosub contract initialization
         // BUT ALOT needs to be added to PortfolioBridge independently with the Mainnet Address
         // PortfolioSub.addToken will ignore the call because it already has ALOT in its tokenList
-        await portfolioBridgeSub.addToken(ALOT, alot.address, chain.chainListOrgId, alot_token_decimals, alot_token_decimals, 0, ALOT, 0);
+        await portfolioBridgeSub.addToken(ALOT, alot.address, cChain.chainListOrgId, alot_token_decimals, alot_token_decimals, 0, ALOT, 0);
+        debugLog(`[Deploy] Mainnet ALOT added @ ${alot.address}`);
     }
 
     const gasStation = await deployGasStation(portfolioSub);
     const portfolioMinter = await deployPortfolioMinterMock(portfolioSub, ethers.constants.AddressZero);
+    debugLog(`[Deploy] GasStation @ ${gasStation.address} | PortfolioMinter @ ${portfolioMinter.address}`);
 
     // Fees go to the FeeCollector rather than an EOA, so every fixture based test exercises the real
     // path end to end: trade -> safeTransferFee -> collector -> closeEpoch -> treasury + buyback vault.
@@ -630,8 +704,11 @@ export const deployCompletePortfolio = async (addMainnetAlot= false, mockLzEndPo
     const { feeCollector, buybackVault, alotBurner } =
         await deployFeeTreasury(portfolioSub, portfolioSubHelper, alot.address);
 
+    debugLog(`=== [Deploy] deployCompleteAvaxPortfolio complete ===\n`);
+
     return {
-        portfolioMainnet: portfolioMainnet,
+        portfolioMain: portfolioMain,
+        wrappedNative: portfolioMainnetBundle.wrappedNative,
         portfolioSub,
         gasStation,
         portfolioMinter,
@@ -649,96 +726,139 @@ export const deployCompletePortfolio = async (addMainnetAlot= false, mockLzEndPo
         alot,
         feeCollector,
         buybackVault,
-        alotBurner
+        alotBurner,
+        avalancheYieldAdapter,
+        mockQiAvax,
+        mockAaveV3Pool,
+        mockAaveV3Provider,
+        mockAaveV4Hub,
+        mockAaveV4Spoke
     }
 }
 
 // TODO Do this with 1 inner loops
-export const deployCompleteMultiChainPortfolio = async (addAvaxChainAlot= false, mockLzEndPoint=false ): Promise<MultiPortfolioContracts> => {
+export const deployCompleteMultiChainPortfolio = async (addAvaxChainAlot= false ): Promise<MultiPortfolioContracts> => {
+    debugLog("\n=== [Deploy] deployCompleteMultiChainPortfolio (Avax, Arb, Base, Gun + Subnet) ===");
 
     const gasSwap = { avax: 0.01, arb: 0.001, base:0.001 , gun: 1 };
     const bridgeFee = { avax: "0", arb: "0", base: "0", gun: "0" };
 
-    const portfolioContracts = await deployCompletePortfolio(addAvaxChainAlot, mockLzEndPoint);
+    const portfolioAvax = await deployCompleteAvaxPortfolio(addAvaxChainAlot);
 
-    const portfolioArb = await deployPortfolioMain(arbitrumChain);
-    const portfolioBase = await deployPortfolioMain(baseChain);
+    const portfolioArb = await deployPortfolioMain(arbitrumChain, true);
+    const portfolioBase = await deployPortfolioMain(baseChain, true);
     const portfolioGun = await deployPortfolioMain(gunzillaSubnet);
 
+    debugLog(`[Deploy] Deploying LZ Endpoints, LzV2Apps & PortfolioBridges (Arb, Base, Gun)...`);
     const lzEndpointArb = await deployLZEndpoint(arbitrumChain.lzChainId);
     const lzEndpointBase = await deployLZEndpoint(baseChain.lzChainId);
     const lzEndpointGun = await deployLZEndpoint(gunzillaSubnet.lzChainId);
 
     const lzV2AppArb = await deployLZV2App(lzEndpointArb);
-    const portfolioBridgeArb = await deployPortfolioBridge(lzV2AppArb, portfolioArb) as PortfolioBridgeMain;
+    const portfolioBridgeArb = await deployPortfolioBridge(lzV2AppArb, portfolioArb.portfolioMain) as PortfolioBridgeMain;
     const lzV2AppBase = await deployLZV2App(lzEndpointBase);
-    const portfolioBridgeBase = await deployPortfolioBridge(lzV2AppBase, portfolioBase) as PortfolioBridgeMain;
+    const portfolioBridgeBase = await deployPortfolioBridge(lzV2AppBase, portfolioBase.portfolioMain) as PortfolioBridgeMain;
     const lzV2AppGun = await deployLZV2App(lzEndpointGun);
-    const portfolioBridgeGun = await deployPortfolioBridge(lzV2AppGun, portfolioGun) as PortfolioBridgeMain;
+    const portfolioBridgeGun = await deployPortfolioBridge(lzV2AppGun, portfolioGun.portfolioMain) as PortfolioBridgeMain;
+    debugLog(`[Deploy]   BridgeArb @ ${portfolioBridgeArb.address} | BridgeBase @ ${portfolioBridgeBase.address} | BridgeGun @ ${portfolioBridgeGun.address}`);
+
+    // Restrict native deposits on Arb & Base now that portfolioBridge is wired
+    await portfolioArb.portfolioMain.pause();
+    await portfolioArb.portfolioMain.removeToken(arbitrumChain.nativeBytes32, arbitrumChain.chainListOrgId);
+    await portfolioArb.portfolioMain.unpause();
+
+    await portfolioBase.portfolioMain.pause();
+    await portfolioBase.portfolioMain.removeToken(baseChain.nativeBytes32, baseChain.chainListOrgId);
+    await portfolioBase.portfolioMain.unpause();
+    debugLog(`[Deploy] Native deposits restricted on Arb & Base (ERC-20 wrapped native only)`);
 
     // Mainnets to Subnet
-    await setRemoteBridges(portfolioBridgeArb, portfolioContracts.portfolioBridgeSub, lzEndpointArb, portfolioContracts.lzEndpointSub, lzV2AppArb, portfolioContracts.lzAppSub, arbitrumChain, dexalotSubnet, true);
-    await setRemoteBridges(portfolioBridgeGun, portfolioContracts.portfolioBridgeSub, lzEndpointGun, portfolioContracts.lzEndpointSub, lzV2AppGun, portfolioContracts.lzAppSub, gunzillaSubnet, dexalotSubnet, true);
-    await setRemoteBridges(portfolioBridgeBase, portfolioContracts.portfolioBridgeSub, lzEndpointBase, portfolioContracts.lzEndpointSub, lzV2AppBase, portfolioContracts.lzAppSub, baseChain, dexalotSubnet, true);
+    await setRemoteBridges(portfolioBridgeArb, portfolioAvax.portfolioBridgeSub, lzEndpointArb, portfolioAvax.lzEndpointSub, lzV2AppArb, portfolioAvax.lzAppSub, arbitrumChain, dexalotSubnet, true);
+    await setRemoteBridges(portfolioBridgeGun, portfolioAvax.portfolioBridgeSub, lzEndpointGun, portfolioAvax.lzEndpointSub, lzV2AppGun, portfolioAvax.lzAppSub, gunzillaSubnet, dexalotSubnet, true);
+    await setRemoteBridges(portfolioBridgeBase, portfolioAvax.portfolioBridgeSub, lzEndpointBase, portfolioAvax.lzEndpointSub, lzV2AppBase, portfolioAvax.lzAppSub, baseChain, dexalotSubnet, true);
 
     // Mainnets to Gun
-    await setRemoteBridges(portfolioContracts.portfolioBridgeMainnet, portfolioBridgeGun, portfolioContracts.lzEndpointMainnet, lzEndpointGun, portfolioContracts.lzAppMainnet, lzV2AppGun, cChain, gunzillaSubnet);
+    await setRemoteBridges(portfolioAvax.portfolioBridgeMainnet, portfolioBridgeGun, portfolioAvax.lzEndpointMainnet, lzEndpointGun, portfolioAvax.lzAppMainnet, lzV2AppGun, cChain, gunzillaSubnet);
     await setRemoteBridges(portfolioBridgeArb, portfolioBridgeGun, lzEndpointArb, lzEndpointGun, lzV2AppArb, lzV2AppGun, arbitrumChain, gunzillaSubnet);
-    await setRemoteBridges(portfolioBridgeBase, portfolioBridgeGun, lzEndpointBase, lzEndpointGun, lzV2AppBase, lzV2AppGun, arbitrumChain, baseChain);
+    await setRemoteBridges(portfolioBridgeBase, portfolioBridgeGun, lzEndpointBase, lzEndpointGun, lzV2AppBase, lzV2AppGun, baseChain, gunzillaSubnet);
 
     //Arb to Avax Link
-    await setRemoteBridges(portfolioBridgeArb, portfolioContracts.portfolioBridgeMainnet, lzEndpointArb, portfolioContracts.lzEndpointMainnet, lzV2AppArb, portfolioContracts.lzAppMainnet, arbitrumChain, cChain);
-
+    await setRemoteBridges(portfolioBridgeArb, portfolioAvax.portfolioBridgeMainnet, lzEndpointArb, portfolioAvax.lzEndpointMainnet, lzV2AppArb, portfolioAvax.lzAppMainnet, arbitrumChain, cChain);
+    debugLog(`[Deploy] All multi-chain remote bridges wired`);
 
     await portfolioBridgeGun.setUserPaysFeeForDestination(lzBridge, cChain.chainListOrgId, true);
     await portfolioBridgeGun.setUserPaysFeeForDestination(lzBridge, arbitrumChain.chainListOrgId, true);
     await portfolioBridgeGun.setUserPaysFeeForDestination(lzBridge, baseChain.chainListOrgId, true);
 
-    await addMainnetNativeCoin(portfolioArb, portfolioContracts.portfolioSub, arbitrumChain, gasSwap.arb, bridgeFee.arb);
-    await addMainnetNativeCoin(portfolioBase, portfolioContracts.portfolioSub, baseChain, gasSwap.base, bridgeFee.base);
-    await addMainnetNativeCoin(portfolioGun, portfolioContracts.portfolioSub, gunzillaSubnet, gasSwap.gun, bridgeFee.gun);
+    await addMainnetNativeCoin(portfolioArb.portfolioMain, portfolioAvax.portfolioSub, arbitrumChain, gasSwap.arb, bridgeFee.arb);
+    await addMainnetNativeCoin(portfolioBase.portfolioMain, portfolioAvax.portfolioSub, baseChain, gasSwap.base, bridgeFee.base);
+    await addMainnetNativeCoin(portfolioGun.portfolioMain, portfolioAvax.portfolioSub, gunzillaSubnet, gasSwap.gun, bridgeFee.gun);
+    debugLog(`[Deploy] Native coins registered on PortfolioSub for Arb, Base & Gun`);
 
     const { other1 } = await getAccounts()
+
+    // 1. Deploy and wire unified AaveYieldAdapter (V3 + V4) to Arbitrum PortfolioMain (registers WETH -> Aave V3)
+    await deployAaveYieldAdapter(portfolioArb, { enableV3: true, enableV4: true, defaultWethVenue: "V3" });
+
+    // 2. Enable 80% staking for WETH on Arbitrum PortfolioMain
+    await portfolioArb.portfolioMain.setYieldStakeBps(arbitrumChain.wNativeBytes32, 8000);
+    debugLog(`[Deploy] Arb WETH yieldStakeBps set to 8000`);
+
+    // 3. Deploy and wire unified AaveYieldAdapter (V4-only mode) to Base PortfolioMain (registers WETHB -> Aave V4)
+    await deployAaveYieldAdapter(portfolioBase, { enableV3: false, enableV4: true, defaultWethVenue: "V4" });
+
+    // 4. Enable 80% staking for WETHB on Base PortfolioMain
+    await portfolioBase.portfolioMain.setYieldStakeBps(baseChain.wNativeBytes32, 8000);
+    debugLog(`[Deploy] Base WETHB yieldStakeBps set to 8000`);
 
     const mainnetRFQArb = await deployMainnetRFQ(other1, portfolioBridgeArb);
     const mainnetRFQBase = await deployMainnetRFQ(other1, portfolioBridgeBase) ;
     const mainnetRFQGun = await deployMainnetRFQ(other1, portfolioBridgeGun) ;
+    debugLog(`[Deploy] MainnetRFQs deployed -> Arb @ ${mainnetRFQArb.address} | Base @ ${mainnetRFQBase.address} | Gun @ ${mainnetRFQGun.address}`);
+    debugLog(`=== [Deploy] deployCompleteMultiChainPortfolio complete ===\n`);
 
     return {
-        portfolioAvax: portfolioContracts.portfolioMainnet,
-        portfolioArb,
-        portfolioBase,
-        portfolioGun,
-        portfolioSub: portfolioContracts.portfolioSub,
-        gasStation: portfolioContracts.gasStation,
-        inventoryManager: portfolioContracts.inventoryManager,
-        portfolioMinter: portfolioContracts.portfolioMinter,
-        portfolioBridgeAvax: portfolioContracts.portfolioBridgeMainnet,
+        portfolioAvax: portfolioAvax,
+        portfolioArb: portfolioArb,
+        portfolioBase: portfolioBase,
+        portfolioGun: portfolioGun,
+        portfolioSub: portfolioAvax.portfolioSub,
+        gasStation: portfolioAvax.gasStation,
+        inventoryManager: portfolioAvax.inventoryManager,
+        portfolioMinter: portfolioAvax.portfolioMinter,
+        portfolioBridgeAvax: portfolioAvax.portfolioBridgeMainnet,
         portfolioBridgeArb,
         portfolioBridgeBase,
         portfolioBridgeGun,
-        portfolioBridgeSub: portfolioContracts.portfolioBridgeSub,
-        portfolioSubHelper: portfolioContracts.portfolioSubHelper,
-        lzEndpointAvax: portfolioContracts.lzEndpointMainnet,
+        portfolioBridgeSub: portfolioAvax.portfolioBridgeSub,
+        portfolioSubHelper: portfolioAvax.portfolioSubHelper,
+        lzEndpointAvax: portfolioAvax.lzEndpointMainnet,
         lzEndpointArb,
         lzEndpointBase,
         lzEndpointGun,
-        lzEndpointSub: portfolioContracts.lzEndpointSub,
-        lzAppAvax: portfolioContracts.lzAppMainnet,
+        lzEndpointSub: portfolioAvax.lzEndpointSub,
+        lzAppAvax: portfolioAvax.lzAppMainnet,
         lzAppArb: lzV2AppArb,
         lzAppBase: lzV2AppBase,
         lzAppGun: lzV2AppGun,
-        lzAppSub: portfolioContracts.lzAppSub,
-        mainnetRFQAvax: portfolioContracts.mainnetRFQ,
+        lzAppSub: portfolioAvax.lzAppSub,
+        mainnetRFQAvax: portfolioAvax.mainnetRFQ,
         mainnetRFQArb,
         mainnetRFQBase,
         mainnetRFQGun,
-        alot: portfolioContracts.alot
+        alot: portfolioAvax.alot,
     }
 }
 
 // Sets-up the native coin of the mainnet chain properly. Mainnet native is added to PortfolioMain at initialization automatically. Hence no need to do it here
 export const addMainnetNativeCoin = async(portfolioMain: PortfolioMain, portfolioSub: PortfolioSub, chainDetails:any,  gasSwap:number, bridgeFee: string, auctionMode=0) => {
+    if (await portfolioMain.nativeDepositsRestricted()) {
+        const wAddr = await portfolioMain.getToken(chainDetails.wNativeBytes32);
+        //console.log ("addMainnetNativeCoin",wAddr, chainDetails.wrappedNative ,chainDetails.native)
+        await portfolioSub.addToken(chainDetails.wNativeBytes32, wAddr, chainDetails.chainListOrgId, chainDetails.evm_decimals, chainDetails.evm_decimals, auctionMode,
+            Utils.parseUnits(bridgeFee, chainDetails.evm_decimals), Utils.parseUnits(gasSwap.toString(), chainDetails.evm_decimals), chainDetails.nativeBytes32);
+        return;
+    }
     // Set the swap Ratio for AVAX in main at deployment
     await portfolioMain.setBridgeParam(chainDetails.nativeBytes32, Utils.parseUnits(bridgeFee, chainDetails.evm_decimals), Utils.parseUnits(gasSwap.toString(), chainDetails.evm_decimals ), true);
     // Add Avax to portfolioSub that also sets its gasSwapRatio
@@ -800,7 +920,7 @@ export const addTradePair = async (exchangeSub: ExchangeSub, pair: any, pairSett
 export const depositNative = async (portfolio: PortfolioMain, from:SignerWithAddress, amount: string): Promise<any> => {
     const bf = await portfolio.getNativeBridgeFee(0)
     return await from.sendTransaction({to: portfolio.address, value: Utils.toWei(amount).add(bf),
-        gasLimit: 900000, maxFeePerGas: ethers.utils.parseUnits("5", "gwei")});
+        gasLimit: 2000000, maxFeePerGas: ethers.utils.parseUnits("5", "gwei")});
 
 }
 
@@ -811,29 +931,71 @@ export const depositNativeWithContractCall = async (portfolio: PortfolioMain, fr
 }
 
 
-export const depositToken = async (portfolio: PortfolioMain, from:SignerWithAddress, token: MockToken | MockWrappedToken, tokenDecimals: number, tokenSymbol: string, amount: string, bridgeProvider = lzBridge): Promise<any> => {
+
+export const depositTokenOnBehalfOf = async (portfolio: PortfolioMain, from:SignerWithAddress, onBehalfOf:SignerWithAddress, token: MockToken | MockWrappedToken, tokenDecimals: number, tokenSymbol: string, amount: string, bridgeProvider = lzBridge): Promise<any> => {
+    // Grant ON_BEHALF_ROLE to (from) prior to calling this function
     await token.connect(from).approve(portfolio.address, Utils.parseUnits(amount, tokenDecimals), {
         gasLimit: 2000000 //, maxFeePerGas: ethers.utils.parseUnits("5", "gwei"),
     });
 
     const bf = await portfolio.getNativeBridgeFee(bridgeProvider);
 
-    return await portfolio.connect(from).depositToken(from.address, tokenSymbol, Utils.parseUnits(amount, tokenDecimals), bridgeProvider, {
+    return await portfolio.connect(from).depositToken(onBehalfOf.address, tokenSymbol, Utils.parseUnits(amount, tokenDecimals), bridgeProvider, {
         gasLimit: 2000000, value: bf //, maxFeePerGas: ethers.utils.parseUnits("5", "gwei"),
     });
 }
 
-
-export const withdrawToken = async (portfolio: PortfolioSub, from:SignerWithAddress, tokenSymbol: string, tokenDecimals: number, amount: string, bridgeProvider = lzBridge): Promise<any> => {
-     return await (<any> portfolio).connect(from)["withdrawToken(address,bytes32,uint256,uint8,uint32)"]( from.address, tokenSymbol, Utils.parseUnits(amount, tokenDecimals), bridgeProvider, cChain.chainListOrgId, {
-        gasLimit: 1000000, maxFeePerGas: ethers.utils.parseUnits("5", "gwei"),
+export const depositToken = async (
+    portfolio: PortfolioMain,
+    from: SignerWithAddress,
+    token: MockToken | MockWrappedToken,
+    tokenDecimals: number,
+    tokenSymbol: string,
+    amount: string,
+    bridgeProvider = lzBridge
+): Promise<any> => {
+    await token.connect(from).approve(portfolio.address, Utils.parseUnits(amount, tokenDecimals), {
+        gasLimit: isCoverage ? 5000000 : 2000000,
     });
-}
 
-export const withdrawTokenToDst = async (portfolio: PortfolioSub, from:SignerWithAddress, tokenSymbol: string, tokenDecimals: number, amount: string, dstChainId: number , bridgeProvider = lzBridge): Promise<any> => {
+    const bf = await portfolio.getNativeBridgeFee(bridgeProvider);
+
+    return await portfolio.connect(from).depositToken(from.address, tokenSymbol, Utils.parseUnits(amount, tokenDecimals), bridgeProvider, {
+        gasLimit: isCoverage ? 6000000 : 2000000,
+        value: bf,
+    });
+};
+
+export const withdrawToken = async (
+    portfolio: PortfolioSub,
+    from: SignerWithAddress,
+    tokenSymbol: string,
+    tokenDecimals: number,
+    amount: string,
+    bridgeProvider = lzBridge
+): Promise<any> => {
+    const isCoverage = Boolean((process.env as any).SOLIDITY_COVERAGE || (global as any).__SOLIDITY_COVERAGE_RUNNING);
+    return await (<any>portfolio).connect(from)["withdrawToken(address,bytes32,uint256,uint8,uint32)"](
+        from.address,
+        tokenSymbol,
+        Utils.parseUnits(amount, tokenDecimals),
+        bridgeProvider,
+        cChain.chainListOrgId,
+        {
+            gasLimit: isCoverage ? 5000000 : 1000000,
+            maxFeePerGas: ethers.utils.parseUnits("5", "gwei"),
+        }
+    );
+};
+
+export const withdrawTokenToDst = async (portfolio: PortfolioSub, from:SignerWithAddress, tokenSymbol: string, tokenDecimals: number, amount: string, dstChainId: number , bridgeProvider = lzBridge, options?: string): Promise<any> => {
+    if (options) {
+        return await (<any> portfolio).connect(from)["withdrawToken(address,bytes32,bytes32,uint256,uint8,uint32,bytes1)"](
+            from.address, Utils.addressToBytes32(from.address), tokenSymbol, Utils.parseUnits(amount, tokenDecimals), bridgeProvider, dstChainId, options
+        );
+    }
     return await (<any> portfolio).connect(from)["withdrawToken(address,bytes32,uint256,uint8,uint32)"]( from.address, tokenSymbol, Utils.parseUnits(amount, tokenDecimals), bridgeProvider, dstChainId);
 }
-
 
 // PortfolioBridge.getBridgeFee always quotes a DEPOSIT sized message. A CCTRADE payload carries an extra
 // 20 bytes for the destination MainnetRFQ, so it quotes higher and funding an xChainSwap off the
@@ -843,12 +1005,11 @@ export const getCCTradeBridgeFee = async (lzApp: LzV2App, dstChainListOrgChainId
 }
 
 export const setHardhatBalance = async (trader: SignerWithAddress, newBalance: BigNumber) => {
-    const newBalanceHex = newBalance.toHexString().replace("0x0", "0x");
     await ethers.provider.send("hardhat_setBalance", [
         trader.address,
-        newBalanceHex,
+        ethers.utils.hexValue(newBalance),
     ]);
-}
+};
 
 export const setBridgeSubSettings = async (delayedTransfers: DelayedTransfers, settings: any) => {
     const {
@@ -870,16 +1031,256 @@ export const setBridgeSubSettings = async (delayedTransfers: DelayedTransfers, s
     );
 }
 
+// ------------------------------------------------------------------------------------------------
+// Yield Adapters: AvalancheYieldAdapter (C-Chain) & AaveYieldAdapter (Arbitrum One / Base)
+// ------------------------------------------------------------------------------------------------
+
+export interface AvalancheYieldRouterContracts {
+    avalancheYieldAdapter: AvalancheYieldAdapter,
+    mockQiAvax: MockQiAvax,
+    mockAaveV3Pool: MockAaveV3Pool,
+    mockAaveV3Provider: MockPoolAddressesProvider,
+    mockAaveV4Hub: MockAaveV4Hub,
+    mockAaveV4Spoke: MockAaveV4Spoke,
+}
+
+export const deployAvalancheYieldAdapter = async (
+    portfolioMain: PortfolioMain,
+    wavaxAddress: string = ethers.constants.AddressZero
+): Promise<AvalancheYieldRouterContracts> => {
+    debugLog(`[Deploy] AvalancheYieldAdapter (C-Chain Tri-Venue, wavax=${wavaxAddress})...`);
+    const MockQiAvaxFactory = await ethers.getContractFactory("MockQiAvax");
+    const mockQiAvax = (await MockQiAvaxFactory.deploy()) as MockQiAvax;
+    await mockQiAvax.deployed();
+
+    const MockAaveV3PoolFactory = await ethers.getContractFactory("MockAaveV3Pool");
+    const mockAaveV3Pool = (await MockAaveV3PoolFactory.deploy()) as MockAaveV3Pool;
+    await mockAaveV3Pool.deployed();
+
+    const MockProviderFactory = await ethers.getContractFactory("MockPoolAddressesProvider");
+    const mockAaveV3Provider = (await MockProviderFactory.deploy(
+        mockAaveV3Pool.address,
+        ethers.constants.AddressZero
+    )) as MockPoolAddressesProvider;
+    await mockAaveV3Provider.deployed();
+
+    const MockAaveV4HubFactory = await ethers.getContractFactory("MockAaveV4Hub");
+    const mockAaveV4Hub = (await MockAaveV4HubFactory.deploy()) as MockAaveV4Hub;
+    await mockAaveV4Hub.deployed();
+
+    const MockAaveV4SpokeFactory = await ethers.getContractFactory("MockAaveV4Spoke");
+    const mockAaveV4Spoke = (await MockAaveV4SpokeFactory.deploy(mockAaveV4Hub.address)) as MockAaveV4Spoke;
+    await mockAaveV4Spoke.deployed();
+
+    const AvalancheYieldAdapterFactory = await ethers.getContractFactory("AvalancheYieldAdapter");
+    const avalancheYieldAdapter = (await upgrades.deployProxy(
+        AvalancheYieldAdapterFactory,
+        [portfolioMain.address, mockAaveV3Provider.address, mockAaveV4Spoke.address],
+        { kind: "transparent" }
+    )) as AvalancheYieldAdapter;
+    await avalancheYieldAdapter.deployed();
+
+    if (wavaxAddress !== ethers.constants.AddressZero) {
+        await avalancheYieldAdapter.setWavax(wavaxAddress);
+    }
+
+    // Wire router adapter to PortfolioMain
+    await portfolioMain.setYieldAdapter(avalancheYieldAdapter.address);
+
+    // Default native AVAX (address(0)) => BENQI qiAVAX (zero wrap/unwrap overhead)
+    await avalancheYieldAdapter.setBenqiMarket(ethers.constants.AddressZero, mockQiAvax.address);
+    debugLog(
+        `[Deploy]   AvalancheYieldAdapter @ ${avalancheYieldAdapter.address} | qiAVAX @ ${mockQiAvax.address} | V3Pool @ ${mockAaveV3Pool.address} | Hub @ ${mockAaveV4Hub.address} | Spoke @ ${mockAaveV4Spoke.address}`
+    );
+
+    return {
+        avalancheYieldAdapter,
+        mockQiAvax,
+        mockAaveV3Pool,
+        mockAaveV3Provider,
+        mockAaveV4Hub,
+        mockAaveV4Spoke,
+    };
+};
+
+export const addAvalancheAaveV3Market = async (
+    portfolioMain: PortfolioMain,
+    avalancheYieldAdapter: AvalancheYieldAdapter,
+    mockAaveV3Pool: MockAaveV3Pool,
+    token: MockToken | MockWrappedToken,
+    aName: string,
+    aSymbol: string,
+    yieldStakeBps = 8000
+): Promise<string> => {
+    const sym = await token.symbol();
+    const decimals = await token.decimals();
+    await mockAaveV3Pool.initReserve(token.address, aName, aSymbol, decimals);
+
+    await avalancheYieldAdapter.setAaveV3Token(token.address);
+    if (yieldStakeBps > 0) {
+        await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
+    }
+    const aTokenAddr = (await mockAaveV3Pool.getReserveData(token.address)).aTokenAddress;
+    debugLog(`[Deploy]   Added C-Chain Aave V3 market ${sym} -> ${aSymbol} @ ${aTokenAddr} (bps=${yieldStakeBps})`);
+    return aTokenAddr;
+};
+
+export const deployAaveYieldAdapter = async (
+    portfolioBundle: PortfolioMainBundle,
+    options: { enableV3?: boolean; enableV4?: boolean; defaultWethVenue?: "V3" | "V4" | "NONE" } = {}
+): Promise<AaveUnifiedYieldContracts> => {
+    const { portfolioMain, wrappedNative: weth } = portfolioBundle;
+    if (!weth) {
+        throw new Error("deployAaveYieldAdapter requires portfolioBundle.wrappedNative to be deployed");
+    }
+    const enableV3 = options.enableV3 ?? true;
+    const enableV4 = options.enableV4 ?? true;
+    const defaultWethVenue = options.defaultWethVenue ?? (enableV3 ? "V3" : enableV4 ? "V4" : "NONE");
+
+    let mockAavePool: MockAaveV3Pool | undefined;
+    let addressesProvider: MockPoolAddressesProvider | undefined;
+    let mockAaveV4Hub: MockAaveV4Hub | undefined;
+    let mockAaveV4Spoke: MockAaveV4Spoke | undefined;
+
+    if (enableV3) {
+        const MockAaveV3PoolFactory = await ethers.getContractFactory("MockAaveV3Pool");
+        mockAavePool = (await MockAaveV3PoolFactory.deploy()) as MockAaveV3Pool;
+        await mockAavePool.deployed();
+        await mockAavePool.initReserve(weth.address, "Aave WETH", "aWETH", 18);
+
+        const MockProviderFactory = await ethers.getContractFactory("MockPoolAddressesProvider");
+        addressesProvider = (await MockProviderFactory.deploy(
+            mockAavePool.address,
+            ethers.constants.AddressZero
+        )) as MockPoolAddressesProvider;
+        await addressesProvider.deployed();
+    }
+
+    if (enableV4) {
+        const MockAaveV4HubFactory = await ethers.getContractFactory("MockAaveV4Hub");
+        mockAaveV4Hub = (await MockAaveV4HubFactory.deploy()) as MockAaveV4Hub;
+        await mockAaveV4Hub.deployed();
+
+        const MockAaveV4SpokeFactory = await ethers.getContractFactory("MockAaveV4Spoke");
+        mockAaveV4Spoke = (await MockAaveV4SpokeFactory.deploy(mockAaveV4Hub.address)) as MockAaveV4Spoke;
+        await mockAaveV4Spoke.deployed();
+        await mockAaveV4Spoke.initReserve(weth.address);
+    }
+
+    // Unlink any pre-existing adapter on portfolioMain once unwound
+    const existingAdapterAddr = await portfolioMain.yieldAdapter();
+    if (existingAdapterAddr !== ethers.constants.AddressZero) {
+        const oldAd = await ethers.getContractAt("BaseYieldAdapter", existingAdapterAddr);
+        await oldAd.withdrawPrincipalToPortfolio(weth.address);
+    }
+
+    const AaveYieldAdapterFactory = await ethers.getContractFactory("AaveYieldAdapter");
+    const aaveYieldAdapter = (await upgrades.deployProxy(
+        AaveYieldAdapterFactory,
+        [
+            portfolioMain.address,
+            addressesProvider ? addressesProvider.address : ethers.constants.AddressZero,
+            mockAaveV4Spoke ? mockAaveV4Spoke.address : ethers.constants.AddressZero,
+        ],
+        { kind: "transparent" }
+    )) as AaveYieldAdapter;
+    await aaveYieldAdapter.deployed();
+
+    await portfolioMain.setYieldAdapter(aaveYieldAdapter.address);
+
+    if (defaultWethVenue === "V3" && enableV3) {
+        await aaveYieldAdapter.setAaveV3Token(weth.address);
+    } else if (defaultWethVenue === "V4" && enableV4) {
+        await aaveYieldAdapter.setAaveV4Token(weth.address);
+    }
+
+    portfolioBundle.aaveYieldAdapter = aaveYieldAdapter;
+    if (mockAavePool) portfolioBundle.mockAavePool = mockAavePool;
+    if (mockAaveV4Hub) portfolioBundle.mockAaveV4Hub = mockAaveV4Hub;
+    if (mockAaveV4Spoke) portfolioBundle.mockAaveV4Spoke = mockAaveV4Spoke;
+
+    return {
+        aaveYieldAdapter,
+        mockAavePool,
+        addressesProvider,
+        mockAaveV4Hub,
+        mockAaveV4Spoke,
+        weth,
+    };
+};
+
+export const addAvalancheBenqiMarket = async (
+    portfolioMain: PortfolioMain,
+    avalancheYieldAdapter: AvalancheYieldAdapter,
+    token: MockToken | MockWrappedToken,
+    qiName: string,
+    qiSymbol: string,
+    yieldStakeBps = 8000
+): Promise<MockQiToken> => {
+    const sym = await token.symbol();
+    const MockQiTokenFactory = await ethers.getContractFactory("MockQiToken");
+    const mockQiToken = (await MockQiTokenFactory.deploy(token.address, qiName, qiSymbol)) as MockQiToken;
+    await mockQiToken.deployed();
+
+    await avalancheYieldAdapter.setBenqiMarket(token.address, mockQiToken.address);
+    if (yieldStakeBps > 0) {
+        await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
+    }
+    debugLog(`[Deploy]   Added C-Chain BENQI market ${sym} -> ${qiSymbol} @ ${mockQiToken.address} (bps=${yieldStakeBps})`);
+    return mockQiToken;
+};
+
+export const addAvalancheAaveV4Market = async (
+    portfolioMain: PortfolioMain,
+    avalancheYieldAdapter: AvalancheYieldAdapter,
+    mockAaveV4Spoke: MockAaveV4Spoke,
+    token: MockToken | MockWrappedToken,
+    yieldStakeBps = 8000
+): Promise<BigNumber> => {
+    const sym = await token.symbol();
+    await mockAaveV4Spoke.initReserve(token.address);
+    const reserveId = await mockAaveV4Spoke.tokenToReserveId(token.address);
+
+    await avalancheYieldAdapter.setAaveV4Token(token.address);
+    if (yieldStakeBps > 0) {
+        await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
+    }
+    debugLog(`[Deploy]   Added C-Chain Aave V4 market ${sym} -> reserveId=${reserveId.toString()} (bps=${yieldStakeBps})`);
+    return reserveId;
+};
+
+export const addAaveYieldV3Market = async (
+    portfolioMain: PortfolioMain,
+    aaveYieldAdapter: AaveYieldAdapter,
+    mockAavePool: MockAaveV3Pool,
+    token: MockToken | MockWrappedToken,
+    aName: string,
+    aSymbol: string,
+    yieldStakeBps = 8000
+): Promise<string> => {
+    const sym = await token.symbol();
+    const decimals = await token.decimals();
+    await mockAavePool.initReserve(token.address, aName, aSymbol, decimals);
+
+    await aaveYieldAdapter.setAaveV3Token(token.address);
+    if (yieldStakeBps > 0) {
+        await portfolioMain.setYieldStakeBps(Utils.fromUtf8(sym), yieldStakeBps);
+    }
+    const aTokenAddr = (await mockAavePool.getReserveData(token.address)).aTokenAddress;
+    debugLog(`[Deploy]   Added AaveYieldAdapter V3 market ${sym} -> ${aSymbol} @ ${aTokenAddr} (bps=${yieldStakeBps})`);
+    return aTokenAddr;
+};
+
 
 export const printTokens =  async (portfolioMainArray: PortfolioMain[], portfolioSub: PortfolioSub, portfolioBridgeSub: PortfolioBridgeSub) =>{
     console.log("*********************");
     for (const portfolioMain of portfolioMainArray) {
         const  tokenList = await portfolioMain.getTokenList()
         console.log("Token List in Portfolio", Utils.toUtf8(await portfolioMain.native()));
-        console.log("Symbol, SymbolId, Decimals, address                        , auction, SrcChainSym, isVirtual");
+        console.log("Symbol, SymbolId, Decimals, address                        , auction, SrcChainSym, isVirtual, yieldStakeBps");
         for (const element of tokenList) {
             const tdet = await portfolioMain.getTokenDetails(element);
-            console.log(Utils.toUtf8(tdet.symbol), Utils.toUtf8(tdet.symbolId), tdet.decimals, tdet.tokenAddress, tdet.auctionMode, Utils.toUtf8(tdet.sourceChainSymbol), tdet.isVirtual)
+            console.log(Utils.toUtf8(tdet.symbol), Utils.toUtf8(tdet.symbolId), tdet.decimals, tdet.tokenAddress, tdet.auctionMode, Utils.toUtf8(tdet.sourceChainSymbol), tdet.isVirtual, tdet.yieldStakeBps)
         }
     }
     const tokenList = await portfolioSub.getTokenList()
@@ -952,6 +1353,41 @@ export const printTokens =  async (portfolioMainArray: PortfolioMain[], portfoli
 //       packed,
 //     };
 //   };
+
+export async function debugRevert(txPromise: Promise<any>) {
+  try {
+    await txPromise;
+    console.log("Transaction succeeded without reverting.");
+  } catch (err: any) {
+    const revertData = err?.data || err?.error?.data;
+
+    if (!revertData) {
+      console.log("Reverted without raw hex data:", err?.message || err);
+      return;
+    }
+
+    const fullNames = await artifacts.getAllFullyQualifiedNames();
+
+    for (const name of fullNames) {
+      const artifact = await artifacts.readArtifact(name);
+      const iface = new ethers.utils.Interface(artifact.abi);
+
+      try {
+        const decoded = iface.parseError(revertData);
+        if (decoded) {
+          console.log(`Reverted in contract: ${name}`);
+          console.log(`Error Name: ${decoded.name}`);
+          console.log(`Error Args:`, decoded.args);
+          return decoded;
+        }
+      } catch {
+        // Ignore ABI mismatches and continue checking other artifacts
+      }
+    }
+
+    console.log("Custom error selector not found in local artifacts. Raw data:", revertData);
+  }
+}
 
 export const getMakerFromMnemonic = (index: number): Wallet => {
 const wallet = ethers.Wallet.fromMnemonic(
@@ -1075,6 +1511,7 @@ export const deployFeeTreasury = async (portfolioSub: PortfolioSub, portfolioSub
     await portfolioSub.grantRole(await portfolioSub.AUCTION_TRANSFER_ROLE(), feeCollector.address);
     await portfolioSubHelper.addAdminAccountForRates(feeCollector.address, "Fee Collector");
     await portfolioSubHelper.addAdminAccountForRates(buybackVault.address, "Buyback Vault");
+    debugLog(`[Deploy] FeeTreasury wired -> FeeCollector @ ${feeCollector.address} | BuybackVault @ ${buybackVault.address} | AlotBurner @ ${alotBurner.address}`);
 
     return { feeCollector, buybackVault, alotBurner };
 }

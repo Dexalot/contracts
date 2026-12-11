@@ -27,7 +27,7 @@ describe("OmniVaultShare", () => {
     ovManager = accounts.trader1;
     user = accounts.trader2;
 
-    const portfolioContracts = await f.deployCompletePortfolio(true);
+    const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
     lzEndpoint = portfolioContracts.lzEndpointMainnet;
     vaultShare = await new OmniVaultShare__factory(owner).deploy(lzEndpoint.address, 0);
     await vaultShare.initialize(name, symbol, owner.address);

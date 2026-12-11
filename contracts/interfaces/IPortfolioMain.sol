@@ -4,10 +4,12 @@ pragma solidity ^0.8.17;
 
 /**
  * @title Interface of PortfolioMain
+ * @notice Host-chain custody and Keeper-Driven Vault Buffer interface for `PortfolioMain`.
  */
 
 import "@openzeppelin/contracts-upgradeable/token/ERC20/IERC20Upgradeable.sol";
 import "./IPortfolioBridge.sol";
+import "./IYieldAdapter.sol";
 
 // The code in this file is part of Dexalot project.
 // Please see the LICENSE.txt file for licensing info.
@@ -23,14 +25,6 @@ interface IPortfolioMain {
         uint256 _gasSwapRatio
     ) external;
 
-    function depositTokenFromContract(address _from, bytes32 _symbol, uint256 _quantity) external payable;
-
-    function addTrustedContract(address _contract, string calldata _organization) external;
-
-    function isTrustedContract(address _contract) external view returns (bool);
-
-    function removeTrustedContract(address _contract) external;
-
     function getToken(bytes32 _symbol) external view returns (IERC20Upgradeable);
 
     function depositToken(
@@ -41,4 +35,28 @@ interface IPortfolioMain {
     ) external payable;
 
     function tokenMap(bytes32 symbol) external view returns (IERC20Upgradeable);
+
+    function yieldAdapter() external view returns (IYieldAdapter);
+
+    function getDefaultBridgeProvider() external view returns (IPortfolioBridge.BridgeProvider);
+
+    function bridgeFeeCollected(bytes32 _symbol) external view returns (uint256);
+
+    function pullNativeForYield(uint256 _amount) external;
+
+    function getMinDepositAmount(bytes32 _symbol) external view returns (uint256);
+
+    function nativeDepositsRestricted() external view returns (bool);
+
+    function creditYieldToBridgeFees(bytes32 _symbol, uint256 _amount) external payable;
+
+    /**
+     * @notice Allows `DEFAULT_ADMIN_ROLE` to seed or top up `bridgeFeeCollected[_symbol]` directly
+     *         so terminal lending-pool rounding dust is always absorbed without shaving user payouts
+     * @param _symbol Symbol of the token (including native)
+     * @param _amount Amount of tokens to add to `bridgeFeeCollected[_symbol]`
+     */
+    function fundBridgeFeeBuffer(bytes32 _symbol, uint256 _amount) external payable;
+
+    event BridgeFeesCredited(bytes32 indexed symbol, address indexed from, uint256 amount);
 }
