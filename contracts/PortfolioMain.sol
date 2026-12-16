@@ -151,7 +151,17 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     /**
      * @notice  Internal function that implements the token addition
      * @dev     The token is not added to the PortfolioBridgeMain unlike in the Dexalot L1(subnet)
-     * Sample Token List in PortfolioMain:      * Symbol, SymbolId, Decimals, address, auction mode (43114: Avalanche C-ChainId)      * ALOT ALOT43114 18 0x5FbDB2315678afecb367f032d93F642f64180aa3 0 (Avalanche ALOT)      * AVAX AVAX43114 18 0x0000000000000000000000000000000000000000 0 (Avalanche Native AVAX)      * BTC.b BTC.b43114 8 0x59b670e9fA9D0A427751Af201D676719a970857b 0      * DEG DEG43114 18 0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf 2      * LOST LOST43114 18 0x162A433068F51e18b7d13932F27e66a3f99E6890 0      * SLIME SLIME43114 18 0x2B0d36FACD61B71CC05ab8F3D2355ec3631C0dd5 0      * USDC USDC43114 6 0xD5ac451B0c50B9476107823Af206eD814a2e2580 0      * USDt USDt43114 6 0x38a024C0b412B9d1db8BC398140D00F5Af3093D4 0      * @param   _details  Token Details
+     * Sample Token List in PortfolioMain:
+     * Symbol, SymbolId, Decimals, address, auction mode (43114: Avalanche C-ChainId)
+     * ALOT ALOT43114 18 0x5FbDB2315678afecb367f032d93F642f64180aa3 0 (Avalanche ALOT)
+     * AVAX AVAX43114 18 0x0000000000000000000000000000000000000000 0 (Avalanche Native AVAX)
+     * BTC.b BTC.b43114 8 0x59b670e9fA9D0A427751Af201D676719a970857b 0
+     * DEG DEG43114 18 0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf 2
+     * LOST LOST43114 18 0x162A433068F51e18b7d13932F27e66a3f99E6890 0
+     * SLIME SLIME43114 18 0x2B0d36FACD61B71CC05ab8F3D2355ec3631C0dd5 0
+     * USDC USDC43114 6 0xD5ac451B0c50B9476107823Af206eD814a2e2580 0
+     * USDt USDt43114 6 0x38a024C0b412B9d1db8BC398140D00F5Af3093D4 0
+     * @param   _details  Token Details
      * @param   _fee  Bridge Fee
      * @param   _gasSwapRatio  Amount of token to swap per ALOT
      */
@@ -270,7 +280,7 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     }
 
     /**
-     * @notice  Allows deposits from _from address or privilaged contracts on behalf of a given _from address
+     * @notice  Allows deposits from _from address or privileged contracts on behalf of a given _from address
      * @dev     Used by Dexalot's Vesting Contracts.
      * @param   _from  Address to be credited with the deposit amount
      * @param   _symbol  Symbol of the token
@@ -549,7 +559,11 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
             UtilsLibrary.checkNonZero(trader);
             UtilsLibrary.checkNonZeroAmount(_xfer.quantity);
             TokenDetails storage tokenDetails = tokenDetailsMap[_xfer.symbol];
-            uint256 quantity = UtilsLibrary.scaleQuantity(_xfer.quantity, tokenDetails.l1Decimals, tokenDetails.decimals);
+            uint256 quantity = UtilsLibrary.scaleQuantity(
+                _xfer.quantity,
+                tokenDetails.l1Decimals,
+                tokenDetails.decimals
+            );
 
             quantity = _ensureLiquidity(_xfer.symbol, quantity);
 
@@ -757,5 +771,4 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
     ) private {
         emit PortfolioUpdated(transaction, _trader, _symbol, _quantity, _feeCharged, 0, 0, _trader);
     }
-
 }

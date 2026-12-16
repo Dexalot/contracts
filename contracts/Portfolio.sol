@@ -16,8 +16,8 @@ import "./interfaces/IPortfolioBridge.sol";
 
 /**
  * @title Abstract contract to be inherited in PortfolioMain and PortfolioSub
- * @notice Dexalot is omnichain and ERC20less. As of November 2024, it is connected to Avalanche C-Chain
- * (mainnet), Dexalot L1 (previously subnet), Arbitrum, Base, and Gunzilla L1.
+ * @notice Dexalot is omnichain and ERC20less. As of December 2026, it is connected to Avalanche C-Chain
+ * (mainnet), Ethereum, Arbitrum One, Base, BNB Chain, Monad, Gunzilla L1 and Dexalot L1.
  * Dexalot's contracts don't bridge any coins or tokens among chains, but rather lock them in
  * the PortfolioMain contract on the originating chain and communicate the users' holdings to its
  * counterpart smart contracts on Dexalot L1 for trading without deploying ERC20 contracts on Dexalot L1.

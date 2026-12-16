@@ -18,19 +18,19 @@ import "./library/DexalotErrors.sol";
 import "./library/PortfolioBridgeErrors.sol";
 
 /**
- * @title   PortfolioBridgeMain
- * @notice  Bridge aggregator and message relayer for host/mainnet chains using multiple bridge providers
- *          (currently ICM and LayerZero). Does not custody user funds; holds native gas tokens to pay
- *          3rd-party bridge delivery fees when users are not configured to pay fees directly.
- * @dev     Default bridge provider is ICM within the Avalanche ecosystem and LayerZero for external chains,
- *          and cannot be disabled. PortfolioBridgeSub and PortfolioSub are Dexalot L1 contracts, whereas
- *          PortfolioBridgeMain can be deployed on any supported EVM chain.
- *          Flows:
- *          - DEPOSITS: PortfolioMain => PortfolioBridgeMain => BridgeProvider => PortfolioBridgeSub => PortfolioSub
- *          - WITHDRAWALS: PortfolioSub => PortfolioBridgeSub => BridgeProvider => PortfolioBridgeMain => PortfolioMain
- *          - CROSS-CHAIN SWAPS (CCTRADE): MainnetRFQ(Src) => PortfolioBridgeMain(Src) => BridgeProvider => PortfolioBridgeMain(Dst) => MainnetRFQ(Dst)
- *          PortfolioBridgeMain always sends the ERC20 symbol native to its own network and expects the same back
- *          (e.g. USDt on Avalanche C-Chain, USDT on Arbitrum).
+ * @title PortfolioBridgeMain
+ * @notice Bridge aggregator and message relayer for host/mainnet chains using multiple bridge providers
+ * (currently ICM and LayerZero). Does not custody user funds; holds native gas tokens to pay
+ * 3rd-party bridge delivery fees when users are not configured to pay fees directly.
+ * @dev Default bridge provider is ICM within the Avalanche ecosystem and LayerZero for external chains,
+ * and cannot be disabled. PortfolioBridgeSub and PortfolioSub are Dexalot L1 contracts, whereas
+ * PortfolioBridgeMain can be deployed on any supported EVM chain.
+ * Flows:
+ * - DEPOSITS: PortfolioMain => PortfolioBridgeMain => BridgeProvider => PortfolioBridgeSub => PortfolioSub
+ * - WITHDRAWALS: PortfolioSub => PortfolioBridgeSub => BridgeProvider => PortfolioBridgeMain => PortfolioMain
+ * - CROSS-CHAIN SWAPS (CCTRADE): MainnetRFQ(Src) => PortfolioBridgeMain(Src) => BridgeProvider => PortfolioBridgeMain(Dst) => MainnetRFQ(Dst)
+ * PortfolioBridgeMain always sends the ERC20 symbol that is native to its own network and expects the same back
+ * (e.g. USDt on Avalanche C-Chain, USDT on Arbitrum).
  */
 
 // The code in this file is part of Dexalot project.
@@ -90,8 +90,8 @@ contract PortfolioBridgeMain is
     event GasAirdropFailed(address indexed recipient, uint256 amount);
 
     /**
-     * @notice  Returns the contract version.
-     * @return  bytes32 Semantic version encoded as bytes32 ("5.0.0").
+     * @notice Returns the contract version.
+     * @return bytes32 Semantic version encoded as bytes32 ("5.0.0").
      */
     // solhint-disable-next-line func-name-mixedcase
     function VERSION() public pure virtual override returns (bytes32) {
@@ -99,12 +99,12 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Initializes the upgradeable PortfolioBridgeMain contract.
-     * @dev     Grants DEFAULT_ADMIN_ROLE to `_owner` and BRIDGE_PROVIDER_ROLE to `_defaultBridgeProviderAddress`,
-     *          and registers `_defaultBridgeProvider` as the default enabled bridge.
-     * @param   _defaultBridgeProvider         Default bridge provider enum value.
-     * @param   _defaultBridgeProviderAddress  Address of the default bridge provider implementation contract.
-     * @param   _owner                         Initial admin address granted DEFAULT_ADMIN_ROLE.
+     * @notice Initializes the upgradeable PortfolioBridgeMain contract.
+     * @dev Grants DEFAULT_ADMIN_ROLE to `_owner` and BRIDGE_PROVIDER_ROLE to `_defaultBridgeProviderAddress`,
+     * and registers `_defaultBridgeProvider` as the default enabled bridge.
+     * @param _defaultBridgeProvider Default bridge provider enum value.
+     * @param _defaultBridgeProviderAddress Address of the default bridge provider implementation contract.
+     * @param _owner Initial admin address granted DEFAULT_ADMIN_ROLE.
      */
     function initialize(
         BridgeProvider _defaultBridgeProvider,
@@ -122,27 +122,27 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Pauses bridge message sending operations.
-     * @dev     Only callable by an account with BRIDGE_USER_ROLE (e.g. PortfolioMain or MainnetRFQ).
+     * @notice Pauses bridge message sending operations.
+     * @dev Only callable by an account with BRIDGE_USER_ROLE (e.g. PortfolioMain or MainnetRFQ).
      */
     function pause() external onlyRole(BRIDGE_USER_ROLE) {
         _pause();
     }
 
     /**
-     * @notice  Unpauses bridge message sending operations.
-     * @dev     Only callable by an account with BRIDGE_USER_ROLE (e.g. PortfolioMain or MainnetRFQ).
+     * @notice Unpauses bridge message sending operations.
+     * @dev Only callable by an account with BRIDGE_USER_ROLE (e.g. PortfolioMain or MainnetRFQ).
      */
     function unpause() external onlyRole(BRIDGE_USER_ROLE) {
         _unpause();
     }
 
     /**
-     * @notice  Enables or disables a bridge provider implementation.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. The default bridge cannot be disabled and can only be
-     *          updated to a new non-zero implementation address while the contract is paused.
-     * @param   _bridge          Bridge provider type to enable or disable.
-     * @param   _bridgeProvider  Address of the bridge provider contract, or address(0) to disable.
+     * @notice Enables or disables a bridge provider implementation.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. The default bridge cannot be disabled and can only be
+     * updated to a new non-zero implementation address while the contract is paused.
+     * @param _bridge Bridge provider type to enable or disable.
+     * @param _bridgeProvider Address of the bridge provider contract, or address(0) to disable.
      */
     function enableBridgeProvider(
         BridgeProvider _bridge,
@@ -158,10 +158,10 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Revokes BRIDGE_PROVIDER_ROLE from a previously disabled or replaced bridge provider contract.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Reverts if `_bridgeProvider` is still active in `enabledBridges`.
-     * @param   _bridge          Bridge provider type being removed.
-     * @param   _bridgeProvider  Address of the old bridge provider contract.
+     * @notice Revokes BRIDGE_PROVIDER_ROLE from a previously disabled or replaced bridge provider contract.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Reverts if `_bridgeProvider` is still active in `enabledBridges`.
+     * @param _bridge Bridge provider type being removed.
+     * @param _bridgeProvider Address of the old bridge provider contract.
      */
     function removeBridgeProvider(
         BridgeProvider _bridge,
@@ -174,27 +174,27 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Checks whether a bridge provider is currently enabled.
-     * @param   _bridge  Bridge provider type to query.
-     * @return  bool     True if the bridge has a non-zero implementation address, false otherwise.
+     * @notice Checks whether a bridge provider is currently enabled.
+     * @param _bridge Bridge provider type to query.
+     * @return bool True if the bridge has a non-zero implementation address, false otherwise.
      */
     function isBridgeProviderEnabled(BridgeProvider _bridge) external view override returns (bool) {
         return address(enabledBridges[_bridge]) != address(0);
     }
 
     /**
-     * @notice  Returns the default bridge provider.
-     * @return  BridgeProvider The default bridge provider enum value.
+     * @notice Returns the default bridge provider.
+     * @return BridgeProvider The default bridge provider enum value.
      */
     function getDefaultBridgeProvider() external view override returns (BridgeProvider) {
         return defaultBridgeProvider;
     }
 
     /**
-     * @notice  Updates the default bridge provider.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. The new `_bridge` must already be enabled and differ
-     *          from the current `defaultBridgeProvider`.
-     * @param   _bridge  New default bridge provider type.
+     * @notice Updates the default bridge provider.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. The new `_bridge` must already be enabled and differ
+     * from the current `defaultBridgeProvider`.
+     * @param _bridge New default bridge provider type.
      */
     function setDefaultBridgeProvider(BridgeProvider _bridge) external onlyRole(DEFAULT_ADMIN_ROLE) {
         if (_bridge == defaultBridgeProvider || address(enabledBridges[_bridge]) == address(0)) {
@@ -204,20 +204,20 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Returns the default destination Chainlist.org chain ID.
-     * @return  chainListOrgChainId  Default destination chain ID.
+     * @notice Returns the default destination Chainlist.org chain ID.
+     * @return chainListOrgChainId Default destination chain ID.
      */
     function getDefaultDestinationChain() external view returns (uint32 chainListOrgChainId) {
         chainListOrgChainId = defaultChainId;
     }
 
     /**
-     * @notice  Configures the destination token or remote RFQ address mapping for cross-chain swaps.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Maps `(symbol, dstChainId) => splMintAddress` for Solana
-     *          or `(srcRfqAddress, dstChainId) => dstRfqAddress` for non-CREATE3 EVM RFQ deployments.
-     * @param   _symbol               Token symbol or bytes32-encoded source RFQ address.
-     * @param   _chainListOrgChainId  Destination Chainlist.org chain ID.
-     * @param   _tokenAddress         Destination token/RFQ address as bytes32, or bytes32(0) to disable.
+     * @notice Configures the destination token or remote RFQ address mapping for cross-chain swaps.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Maps `(symbol, dstChainId) => splMintAddress` for Solana
+     * or `(srcRfqAddress, dstChainId) => dstRfqAddress` for non-CREATE3 EVM RFQ deployments.
+     * @param _symbol Token symbol or bytes32-encoded source RFQ address.
+     * @param _chainListOrgChainId Destination Chainlist.org chain ID.
+     * @param _tokenAddress Destination token/RFQ address as bytes32, or bytes32(0) to disable.
      */
     function enableXChainSwapDestination(
         bytes32 _symbol,
@@ -228,24 +228,24 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Configures the supported native gas token symbol for a destination chain in cross-chain swaps.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
-     * @param   _chainListOrgChainId  Destination Chainlist.org chain ID.
-     * @param   _symbol               Native token symbol on the destination chain (or bytes32(0) to clear).
+     * @notice Configures the supported native gas token symbol for a destination chain in cross-chain swaps.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE.
+     * @param _chainListOrgChainId Destination Chainlist.org chain ID.
+     * @param _symbol Native token symbol on the destination chain (or bytes32(0) to clear).
      */
     function enableSupportedNative(uint32 _chainListOrgChainId, bytes32 _symbol) external onlyRole(DEFAULT_ADMIN_ROLE) {
         supportedChainNative[_chainListOrgChainId] = _symbol;
     }
 
     /**
-     * @notice  Sets the trusted remote contract address and fee-payer setting for a bridge and destination chain.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Updates `userPaysFee`, `supportedChains` bitmap, and forwards
-     *          the remote configuration to the underlying `IBridgeProvider`.
-     * @param   _bridge                     Bridge provider type.
-     * @param   _chainListOrgChainId        Remote Chainlist.org chain ID.
-     * @param   _dstChainIdBridgeAssigned   Bridge-specific destination chain identifier.
-     * @param   _remoteAddress              Trusted remote contract address on the destination chain (bytes32).
-     * @param   _userPaysFee                True if the user must pay the bridge fee at source, false if Dexalot subsidizes it.
+     * @notice Sets the trusted remote contract address and fee-payer setting for a bridge and destination chain.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Updates `userPaysFee`, `supportedChains` bitmap, and forwards
+     * the remote configuration to the underlying `IBridgeProvider`.
+     * @param _bridge Bridge provider type.
+     * @param _chainListOrgChainId Remote Chainlist.org chain ID.
+     * @param _dstChainIdBridgeAssigned Bridge-specific destination chain identifier.
+     * @param _remoteAddress Trusted remote contract address on the destination chain (bytes32).
+     * @param _userPaysFee True if the user must pay the bridge fee at source, false if Dexalot subsidizes it.
      */
     function setTrustedRemoteAddress(
         BridgeProvider _bridge,
@@ -268,9 +268,9 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Sets the default destination chain ID for cross-chain communication.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Reverts if `_chainListOrgChainId` is 0.
-     * @param   _chainListOrgChainId  Default destination Chainlist.org chain ID.
+     * @notice Sets the default destination chain ID for cross-chain communication.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Reverts if `_chainListOrgChainId` is 0.
+     * @param _chainListOrgChainId Default destination Chainlist.org chain ID.
      */
     function setDefaultDestinationChain(uint32 _chainListOrgChainId) external virtual onlyRole(DEFAULT_ADMIN_ROLE) {
         if (_chainListOrgChainId == 0) {
@@ -281,11 +281,11 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Sets whether the user pays the bridge fee for a specific bridge and destination chain.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
-     * @param   _bridge               Bridge provider type.
-     * @param   _chainListOrgChainId  Destination Chainlist.org chain ID.
-     * @param   _userPaysFee          True if the user pays the bridge fee, false otherwise.
+     * @notice Sets whether the user pays the bridge fee for a specific bridge and destination chain.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE.
+     * @param _bridge Bridge provider type.
+     * @param _chainListOrgChainId Destination Chainlist.org chain ID.
+     * @param _userPaysFee True if the user pays the bridge fee, false otherwise.
      */
     function setUserPaysFeeForDestination(
         BridgeProvider _bridge,
@@ -297,10 +297,10 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Revokes a role from an account while enforcing minimum admin and bridge-user invariants.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Prevents revoking the last DEFAULT_ADMIN_ROLE or last BRIDGE_USER_ROLE.
-     * @param   _role     Role identifier to revoke.
-     * @param   _address  Account address to revoke the role from.
+     * @notice Revokes a role from an account while enforcing minimum admin and bridge-user invariants.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Prevents revoking the last DEFAULT_ADMIN_ROLE or last BRIDGE_USER_ROLE.
+     * @param _role Role identifier to revoke.
+     * @param _address Account address to revoke the role from.
      */
     function revokeRole(
         bytes32 _role,
@@ -323,10 +323,10 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Sets the linked Portfolio contract and grants it BRIDGE_USER_ROLE.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Revokes BRIDGE_USER_ROLE from any previously set portfolio
-     *          and invokes `_addNativeToken()`.
-     * @param   _portfolio  Address of the Portfolio contract.
+     * @notice Sets the linked Portfolio contract and grants it BRIDGE_USER_ROLE.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Revokes BRIDGE_USER_ROLE from any previously set portfolio
+     * and invokes `_addNativeToken()`.
+     * @param _portfolio Address of the Portfolio contract.
      */
     function setPortfolio(address _portfolio) external onlyRole(DEFAULT_ADMIN_ROLE) {
         // Can't have multiple portfolio's using the same bridge
@@ -337,12 +337,12 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Forwards bridge fee, gas swap ratio, and gas swap eligibility parameters to Portfolio.
-     * @dev     Only callable by BRIDGE_ADMIN_ROLE.
-     * @param   _symbol          Symbol of the token.
-     * @param   _fee             Bridge fee to set in Portfolio.
-     * @param   _gasSwapRatio    Amount of token equivalent to 1 ALOT for gas swaps.
-     * @param   _usedForGasSwap  True if the token can be used for gas swaps, false otherwise.
+     * @notice Forwards bridge fee, gas swap ratio, and gas swap eligibility parameters to Portfolio.
+     * @dev Only callable by BRIDGE_ADMIN_ROLE.
+     * @param _symbol Symbol of the token.
+     * @param _fee Bridge fee to set in Portfolio.
+     * @param _gasSwapRatio Amount of token equivalent to 1 ALOT for gas swaps.
+     * @param _usedForGasSwap True if the token can be used for gas swaps, false otherwise.
      */
     function setBridgeParam(
         bytes32 _symbol,
@@ -354,28 +354,28 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Returns the linked Portfolio contract.
-     * @return  IPortfolio  Linked Portfolio interface instance.
+     * @notice Returns the linked Portfolio contract.
+     * @return IPortfolio Linked Portfolio interface instance.
      */
     function getPortfolio() external view override returns (IPortfolio) {
         return portfolio;
     }
 
     /**
-     * @notice  Returns the list of supported token symbols from the linked Portfolio.
-     * @return  bytes32[]  Array of token symbols.
+     * @notice Returns the list of supported token symbols from the linked Portfolio.
+     * @return bytes32[] Array of token symbols.
      */
     function getTokenList() external view virtual override returns (bytes32[] memory) {
         return portfolio.getTokenList();
     }
 
     /**
-     * @notice  Returns the bridge fee charged by `_bridge` for sending a message to `_dstChainListOrgChainId`.
-     * @dev     Fee is denominated in the current chain's native gas token. Unused parameters are kept for
-     *          interface compatibility with `PortfolioBridgeSub.getBridgeFee`.
-     * @param   _bridge                  Bridge provider type.
-     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
-     * @return  bridgeFee                Bridge delivery fee in native gas token wei.
+     * @notice Returns the bridge fee charged by `_bridge` for sending a message to `_dstChainListOrgChainId`.
+     * @dev Fee is denominated in the current chain's native gas token. Unused parameters are kept for
+     * interface compatibility with `PortfolioBridgeSub.getBridgeFee`.
+     * @param _bridge Bridge provider type.
+     * @param _dstChainListOrgChainId Destination Chainlist.org chain ID.
+     * @return bridgeFee Bridge delivery fee in native gas token wei.
      */
     function getBridgeFee(
         BridgeProvider _bridge,
@@ -393,10 +393,10 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Returns the Chainlist.org chain IDs configured for a given bridge provider.
-     * @dev     Entries for chains not supporting `_bridge` are left as 0 in the returned fixed-length array.
-     * @param   _bridge    Bridge provider type.
-     * @return  chainIds   Array of supported Chainlist.org chain IDs.
+     * @notice Returns the Chainlist.org chain IDs configured for a given bridge provider.
+     * @dev Entries for chains not supporting `_bridge` are left as 0 in the returned fixed-length array.
+     * @param _bridge Bridge provider type.
+     * @return chainIds Array of supported Chainlist.org chain IDs.
      */
     function getSupportedChainIds(BridgeProvider _bridge) external view returns (uint32[] memory chainIds) {
         uint256 len = supportedChains.length();
@@ -414,12 +414,12 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Decodes a packed cross-chain payload into an `IPortfolio.XFER` struct and optional target RFQ address.
-     * @dev     Reverts if message type is not `XChainMsgType.XFER`. Appends the 20-byte `rfqAddress` when
-     *          `xfer.transaction == IPortfolio.Tx.CCTRADE`.
-     * @param   _payload    ABI/byte-packed payload received from a bridge provider.
-     * @return  xfer        Decoded `IPortfolio.XFER` transfer struct.
-     * @return  rfqAddress  Target MainnetRFQ address for CCTRADE messages, or address(0) otherwise.
+     * @notice Decodes a packed cross-chain payload into an `IPortfolio.XFER` struct and optional target RFQ address.
+     * @dev Reverts if message type is not `XChainMsgType.XFER`. Appends the 20-byte `rfqAddress` when
+     * `xfer.transaction == IPortfolio.Tx.CCTRADE`.
+     * @param _payload ABI/byte-packed payload received from a bridge provider.
+     * @return xfer Decoded `IPortfolio.XFER` transfer struct.
+     * @return rfqAddress Target MainnetRFQ address for CCTRADE messages, or address(0) otherwise.
      */
     function unpackXFerMessage(
         bytes calldata _payload
@@ -451,16 +451,16 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Encodes an `IPortfolio.XFER` struct into a packed cross-chain byte payload.
-     * @dev     Routes to `_packXferMessageSolana` if `_dstChainId == SOL_CHAIN_ID`. Otherwise packs:
-     *          slot0: customdata (18B) | timestamp (4B) | nonce (8B) | transaction (1B) | XChainMsgType.XFER (1B)
-     *          slot1: trader (32B)
-     *          slot2: symbol (32B)
-     *          slot3: quantity (32B)
-     *          slot4: rfqAddress (20B, appended only when transaction == CCTRADE)
-     * @param   _xfer        XFER transfer struct to encode.
-     * @param   _dstChainId  Destination Chainlist.org chain ID.
-     * @return  message      Byte-packed cross-chain payload.
+     * @notice Encodes an `IPortfolio.XFER` struct into a packed cross-chain byte payload.
+     * @dev Routes to `_packXferMessageSolana` if `_dstChainId == SOL_CHAIN_ID`. Otherwise packs:
+     * - slot0: customdata (18B) | timestamp (4B) | nonce (8B) | transaction (1B) | XChainMsgType.XFER (1B)
+     * - slot1: trader (32B)
+     * - slot2: symbol (32B)
+     * - slot3: quantity (32B)
+     * - slot4: rfqAddress (20B, appended only when transaction == CCTRADE)
+     * @param _xfer XFER transfer struct to encode.
+     * @param _dstChainId Destination Chainlist.org chain ID.
+     * @return message Byte-packed cross-chain payload.
      */
     function _packXferMessage(
         IPortfolio.XFER memory _xfer,
@@ -497,14 +497,14 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Encodes an `IPortfolio.XFER` struct into the compact Solana cross-chain payload format.
-     * @dev     Packs:
-     *          slot0: customdata (18B) | timestamp (4B) | nonce (8B) | transaction (1B) | XChainMsgType.XFER_SOLANA (1B)
-     *          slot1: trader (32B)
-     *          slot2: SPL token mint address (32B)
-     *          slot3: quantity (8B, truncated to uint64)
-     * @param   _xfer    XFER transfer struct to encode.
-     * @return  message  Byte-packed Solana payload.
+     * @notice Encodes an `IPortfolio.XFER` struct into the compact Solana cross-chain payload format.
+     * @dev Packs:
+     * - slot0: customdata (18B) | timestamp (4B) | nonce (8B) | transaction (1B) | XChainMsgType.XFER_SOLANA (1B)
+     * - slot1: trader (32B)
+     * - slot2: SPL token mint address (32B)
+     * - slot3: quantity (8B, truncated to uint64)
+     * @param _xfer XFER transfer struct to encode.
+     * @return message Byte-packed Solana payload.
      */
     function _packXferMessageSolana(IPortfolio.XFER memory _xfer) private view returns (bytes memory message) {
         bytes32 slot0 = bytes32(
@@ -525,12 +525,12 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Validates and dispatches an outgoing cross-chain XFER message via the specified bridge.
-     * @dev     Only callable by BRIDGE_USER_ROLE when not paused. Validates symbol allowlisting for CCTRADE.
-     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
-     * @param   _bridge                  Bridge provider type to send through.
-     * @param   _xfer                    XFER message struct to send.
-     * @param   _userFeePayer            Address paying/receiving refunds for the bridge fee, or address(0) if contract-paid.
+     * @notice Validates and dispatches an outgoing cross-chain XFER message via the specified bridge.
+     * @dev Only callable by BRIDGE_USER_ROLE when not paused. Validates symbol allowlisting for CCTRADE.
+     * @param _dstChainListOrgChainId Destination Chainlist.org chain ID.
+     * @param _bridge Bridge provider type to send through.
+     * @param _xfer XFER message struct to send.
+     * @param _userFeePayer Address paying/receiving refunds for the bridge fee, or address(0) if contract-paid.
      */
     function sendXChainMessage(
         uint32 _dstChainListOrgChainId,
@@ -553,16 +553,15 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Assigns an outbound nonce, packs the payload, settles bridge fees, and invokes `bridgeContract.sendMessage`.
-     * @dev     Refunds overpaid `msg.value` to `_userFeePayer` (except LayerZero, which handles refunds internally)
-     *          or refunds all `msg.value` when `userPaysFee` is false and pays from contract balance.
-     *          When sending from L1 to mainnet, the native fee is taken from the user in PortfolioSub and then
-     *          the fee is paid by PortfolioBridgeSub in ALOT terms
-     *          using _userFeePayer == address(0) for L1->Mainnet flow specifically
-     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
-     * @param   _bridge                  Bridge provider type to send through.
-     * @param   _xfer                    XFER message struct to send.
-     * @param   _userFeePayer            Address of the user fee payer, or address(0) when subsidized by the bridge contract.
+     * @notice Assigns an outbound nonce, packs the payload, settles bridge fees, and invokes `bridgeContract.sendMessage`.
+     * @dev Refunds overpaid `msg.value` to `_userFeePayer` (except LayerZero, which handles refunds internally)
+     * or refunds all `msg.value` when `userPaysFee` is false and pays from contract balance.
+     * When sending from L1 to mainnet, the native fee is taken from the user in PortfolioSub and then
+     * the fee is paid by PortfolioBridgeSub in ALOT terms using `_userFeePayer == address(0)` for L1->Mainnet flow specifically.
+     * @param _dstChainListOrgChainId Destination Chainlist.org chain ID.
+     * @param _bridge Bridge provider type to send through.
+     * @param _xfer XFER message struct to send.
+     * @param _userFeePayer Address of the user fee payer, or address(0) when subsidized by the bridge contract.
      */
     function _sendXChainMessage(
         uint32 _dstChainListOrgChainId,
@@ -623,12 +622,12 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Unpacks an inbound cross-chain payload, stamps `block.timestamp`, and emits `XChainXFerMessage`.
-     * @param   _bridge                  Bridge provider from which the payload was received.
-     * @param   _srcChainListOrgChainId  Source Chainlist.org chain ID.
-     * @param   _payload                 Raw byte-packed payload from the bridge.
-     * @return  xfer                     Decoded `IPortfolio.XFER` struct with `timestamp` set to `block.timestamp`.
-     * @return  rfqAddress               Target MainnetRFQ address if `xfer.transaction == CCTRADE`, else address(0).
+     * @notice Unpacks an inbound cross-chain payload, stamps `block.timestamp`, and emits `XChainXFerMessage`.
+     * @param _bridge Bridge provider from which the payload was received.
+     * @param _srcChainListOrgChainId Source Chainlist.org chain ID.
+     * @param _payload Raw byte-packed payload from the bridge.
+     * @return xfer Decoded `IPortfolio.XFER` struct with `timestamp` set to `block.timestamp`.
+     * @return rfqAddress Target MainnetRFQ address if `xfer.transaction == CCTRADE`, else address(0).
      */
     function _processPayloadShared(
         BridgeProvider _bridge,
@@ -648,10 +647,10 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Maps an `IPortfolio.Tx` enum value to its corresponding `IBridgeProvider.CrossChainMessageType`.
-     * @dev     Reverts with `InvalidTransactionType` for unsupported transaction types.
-     * @param   _transaction  Portfolio transaction type (`CCTRADE`, `DEPOSIT`, or `WITHDRAW`).
-     * @return  IBridgeProvider.CrossChainMessageType Corresponding bridge message type.
+     * @notice Maps an `IPortfolio.Tx` enum value to its corresponding `IBridgeProvider.CrossChainMessageType`.
+     * @dev Reverts with `InvalidTransactionType` for unsupported transaction types.
+     * @param _transaction Portfolio transaction type (`CCTRADE`, `DEPOSIT`, or `WITHDRAW`).
+     * @return IBridgeProvider.CrossChainMessageType Corresponding bridge message type.
      */
     function _getCrossChainMessageType(
         IPortfolio.Tx _transaction
@@ -669,13 +668,13 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Processes an inbound cross-chain message delivered by an authorized bridge provider on the host chain.
-     * @dev     Only callable by BRIDGE_PROVIDER_ROLE. Deliberately not gated by `whenNotPaused` so in-flight
-     *          messages can settle while paused. Routes CCTRADE to `IMainnetRFQ` and DEPOSIT/WITHDRAW to `IPortfolio`,
-     *          then attempts a best-effort native gas airdrop if requested.
-     * @param   _bridge                  Bridge provider delivering the message.
-     * @param   _srcChainListOrgChainId  Source Chainlist.org chain ID.
-     * @param   _payload                 Raw byte-packed payload from the bridge.
+     * @notice Processes an inbound cross-chain message delivered by an authorized bridge provider on the host chain.
+     * @dev Only callable by BRIDGE_PROVIDER_ROLE. Deliberately not gated by `whenNotPaused` so in-flight
+     * messages can settle while paused. Routes CCTRADE to `IMainnetRFQ` and DEPOSIT/WITHDRAW to `IPortfolio`,
+     * then attempts a best-effort native gas airdrop if requested.
+     * @param _bridge Bridge provider delivering the message.
+     * @param _srcChainListOrgChainId Source Chainlist.org chain ID.
+     * @param _payload Raw byte-packed payload from the bridge.
      */
     function processPayload(
         BridgeProvider _bridge,
@@ -699,16 +698,16 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Sends a best-effort, gas-capped native token airdrop to the recipient if `Options.GASAIRDROP` is set.
-     * @dev     Uses a 20,000 gas stipend and emits `GasAirdropFailed` instead of reverting if the transfer fails.
+     * @notice Sends a best-effort, gas-capped native token airdrop to the recipient if `Options.GASAIRDROP` is set.
+     * @dev Uses a 20,000 gas stipend and emits `GasAirdropFailed` instead of reverting if the transfer fails.
      *
-     *          DESIGN CHOICE (Best-Effort Gas Airdrop):
-     *          - Native gas airdrops are strictly best-effort and intentionally skipped (emitting `GasAirdropFailed`)
-     *            when `gasleft() < 60_000` or if the recipient call reverts/runs out of gas under the 20,000 stipend.
-     *          - Prevents a tight relayer gas budget, gas-griefing fallback, or reverting smart-contract receiver
-     *            from rolling back an already-settled cross-chain withdrawal or `CCTRADE`.
-     * @param   options  First byte of `xfer.customdata` encoding option flags.
-     * @param   trader   Bytes32-encoded recipient address.
+     * DESIGN CHOICE (Best-Effort Gas Airdrop):
+     * - Native gas airdrops are strictly best-effort and intentionally skipped (emitting `GasAirdropFailed`)
+     * when `gasleft() < 60_000` or if the recipient call reverts/runs out of gas under the 20,000 stipend.
+     * - Prevents a tight relayer gas budget, gas-griefing fallback, or reverting smart-contract receiver
+     * from rolling back an already-settled cross-chain withdrawal or `CCTRADE`.
+     * @param options First byte of `xfer.customdata` encoding option flags.
+     * @param trader Bytes32-encoded recipient address.
      */
     function _processGasAirdrop(bytes1 options, bytes32 trader) internal {
         if (options == 0) return;
@@ -729,18 +728,19 @@ contract PortfolioBridgeMain is
             }
         }
     }
+
     /**
-     * @notice  Sets the native gas amount sent to recipients when `Options.GASAIRDROP` is enabled.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
-     * @param   _gasAirdrop  Native gas airdrop amount in wei.
+     * @notice Sets the native gas amount sent to recipients when `Options.GASAIRDROP` is enabled.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE.
+     * @param _gasAirdrop Native gas airdrop amount in wei.
      */
     function setGasAirdrop(uint256 _gasAirdrop) external onlyRole(DEFAULT_ADMIN_ROLE) {
         gasAirdrop = _gasAirdrop;
     }
 
     /**
-     * @notice  Withdraws the entire native gas token balance of this contract to `msg.sender`.
-     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
+     * @notice Withdraws the entire native gas token balance of this contract to `msg.sender`.
+     * @dev Only callable by DEFAULT_ADMIN_ROLE.
      */
     function refundNative() external nonReentrant onlyRole(DEFAULT_ADMIN_ROLE) {
         UtilsLibrary.sendNative(
@@ -751,8 +751,8 @@ contract PortfolioBridgeMain is
     }
 
     /**
-     * @notice  Hook called during `setPortfolio` to register the chain's native token if required by subclasses.
-     * @dev     No-op in `PortfolioBridgeMain`; overridden in `PortfolioBridgeSub` to add the subnet native token.
+     * @notice Hook called during `setPortfolio` to register the chain's native token if required by subclasses.
+     * @dev No-op in `PortfolioBridgeMain`; overridden in `PortfolioBridgeSub` to add the subnet native token.
      */
     function _addNativeToken() internal virtual {}
 

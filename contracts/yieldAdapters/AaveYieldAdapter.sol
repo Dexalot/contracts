@@ -10,7 +10,7 @@ import "../library/AaveV4Logic.sol";
 /**
  * @title AaveYieldAdapter
  * @notice Unified per-token yield router integrating Dexalot PortfolioMain with both Aave V3 (`Pool` / `aToken`)
- * and Aave V4 (`Spoke` / `Hub`) markets on EVM chains (e.g., Arbitrum One, Base, BNB Chain, Monad).
+ * and Aave V4 (`Spoke` / `Hub`) markets on EVM chains (e.g., Ethereum, Arbitrum One, Base, BNB Chain, Monad).
  * @dev Allows admins to route each ERC-20 token independently to whichever Aave version has deeper liquidity,
  * and can be deployed on chains where only Aave V3 (or only Aave V4) currently exists by passing `address(0)`
  * for the unconfigured protocol during `initialize` and enabling it later without upgrading the proxy.

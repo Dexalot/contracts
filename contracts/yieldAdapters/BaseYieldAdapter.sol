@@ -46,8 +46,8 @@ import "../library/YieldErrors.sol";
  * 1. Avalanche C-Chain (`AvalancheYieldAdapter`): `PortfolioMain` allows raw native AVAX deposits
  * (`nativeDepositsRestricted == false`) and BENQI's `qiAVAX` market operates directly on
  * native AVAX, avoiding unnecessary wrap/unwrap overhead on every stake and unstake
- * (while optional Aave V4 native routing auto-wraps via `WAVAX`).
- * 2. Arbitrum One, Base & other chains (`AaveYieldAdapter`): `PortfolioMain` restricts
+ * (while optional Aave V3 and Aave V4 native routing auto-wraps via `WAVAX`).
+ * 2. Ethereum, Arbitrum One, Base, BNB Chain, Monad (`AaveYieldAdapter`): `PortfolioMain` restricts
  * raw native ETH deposits (`nativeDepositsRestricted == true`), wrapping incoming ETH into `WETH`
  * upon deposit and unwrapping on withdrawal only when `Options.UNWRAP` is requested. Accordingly,
  * these adapters operate exclusively on ERC-20 tokens (`WETH`, `USDT`, `USDC`, etc.).
