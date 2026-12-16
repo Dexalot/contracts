@@ -17,14 +17,15 @@ import { ContractFactory } from 'ethers';
 describe("TokenVestingCloneFactory", () => {
     let TokenVestingCloneable: ContractFactory
 
-    let portfolio: PortfolioMain
+    let portfolioMain: PortfolioMain
 
     let currentTime
 
     before(async () => {
         TokenVestingCloneable = await ethers.getContractFactory("TokenVestingCloneable")
-        const { portfolioMainnet: portfolioM } = await f.deployCompletePortfolio();
-        portfolio = portfolioM;
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio();
+        portfolioMain = portfolioContracts.portfolioMain;
+
     });
 
     beforeEach(async function () {
@@ -67,16 +68,16 @@ describe("TokenVestingCloneFactory", () => {
 
         // fail for non-owner
         await expect(factory.connect(other1).createTokenVesting(trader1.address, start, cliffDuration, duration, startPortfolioDeposits,
-            revocable, percentage, period, portfolio.address, owner.address))
+            revocable, percentage, period, portfolioMain.address, owner.address))
             .to.be.revertedWith("Ownable: caller is not the owner");
 
         // create 2 clones
         tx = await factory.createTokenVesting(trader1.address, start, cliffDuration, duration, startPortfolioDeposits,
-            revocable, percentage, period, portfolio.address, owner.address)
+            revocable, percentage, period, portfolioMain.address, owner.address)
         await tx.wait()
 
         tx = await factory.createTokenVesting(trader2.address, start, cliffDuration, duration, startPortfolioDeposits,
-            revocable, 2*percentage, 2*period, portfolio.address, owner.address)
+            revocable, 2*percentage, 2*period, portfolioMain.address, owner.address)
         await tx.wait()
 
         // verify 2 clones
@@ -93,7 +94,7 @@ describe("TokenVestingCloneFactory", () => {
         expect(await clone.revocable()).to.be.equal(revocable)
         expect(await clone.period()).to.be.equal(period)
         expect(await clone.getPercentage()).to.be.equal(percentage)
-        expect(await clone.getPortfolio()).to.be.equal(portfolio.address)
+        expect(await clone.getPortfolio()).to.be.equal(portfolioMain.address)
 
         // verify clone 2 period
         clone = TokenVestingCloneable.attach(await factory.getClone(1))

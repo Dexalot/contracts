@@ -49,12 +49,13 @@ describe("IncentiveDistributor", () => {
   const ANY_TS = () => true;
 
   async function deployRewards() {
-    const completePortfolio = await f.deployCompletePortfolio(true);
 
-    portfolioSub = completePortfolio.portfolioSub;
-    portfolioMain = completePortfolio.portfolioMainnet;
+    const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
 
-    alot = completePortfolio.alot;
+    portfolioSub = portfolioContracts.portfolioSub;
+    portfolioMain = portfolioContracts.portfolioMain;
+
+    alot = portfolioContracts.alot;
     lost = await f.deployMockToken("LOST", 18);
 
     await f.addToken(portfolioMain, portfolioSub, lost, 1, 0);
@@ -304,9 +305,9 @@ describe("IncentiveDistributor", () => {
     });
 
     it("Should allow add new reward token", async () => {
-      expect(await incentiveDistributor.pause()).to.emit(incentiveDistributor, "Paused");
+      await expect(incentiveDistributor.pause()).to.emit(incentiveDistributor, "Paused");
 
-      expect(await incentiveDistributor.addRewardToken(Utils.fromUtf8("LOST"))).to.emit(
+      await expect(incentiveDistributor.addRewardToken(Utils.fromUtf8("LOST"))).to.emit(
         incentiveDistributor,
         "AddRewardToken"
       );
@@ -538,7 +539,7 @@ describe("IncentiveDistributor", () => {
 
       await expect(
         incentiveDistributor.connect(user1).claim(userReward.tokenIds, userReward.expiry, userReward.weekIds, userReward.amounts, signature)
-      ).to.revertedWith("P-AFNE-02");
+      ).to.be.revertedWithCustomError(portfolioSub, "InsufficientAvailableBalance");
     });
   });
 

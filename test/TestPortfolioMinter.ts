@@ -25,7 +25,7 @@ describe("Portfolio Minter", () => {
      let attacker: PortfolioMinterAttacker;
 
      beforeEach(async function () {
-        const {portfolioSub: portfolioS, portfolioMinter: pminter} = await f.deployCompletePortfolio();
+        const {portfolioSub: portfolioS, portfolioMinter: pminter} = await f.deployCompleteAvaxPortfolio();
         portfolioSub = portfolioS;
         portfolioMinter = pminter;
      });
@@ -44,12 +44,12 @@ describe("Portfolio Minter", () => {
     it("Should pause and unpause", async () => {
         const {trader1} = await f.getAccounts();
         // fail for non-pauser role
-        await expect(portfolioMinter.connect(trader1).pause()).to.be.revertedWith("AccessControl:");
+        await expect(portfolioMinter.connect(trader1).pause()).to.be.revertedWith(/AccessControl:/);
         // succeed for pauser role
         await portfolioMinter.pause();
         expect(await portfolioMinter.paused()).to.be.true;
         // fail for non-pauser role
-        await expect(portfolioMinter.connect(trader1).unpause()).to.be.revertedWith("AccessControl:");
+        await expect(portfolioMinter.connect(trader1).unpause()).to.be.revertedWith(/AccessControl:/);
         // succeed for pauser role
         await portfolioMinter.unpause();
         expect(await portfolioMinter.paused()).to.be.false;
@@ -89,12 +89,18 @@ describe("Portfolio Minter", () => {
 
     it("Should not accept via fallback()", async function () {
         const { trader1, owner } = await f.getAccounts();
-        const ABI = ["function NOT_EXISTING_FUNCTION(address,uint256)"]
-        const iface = new ethers.utils.Interface(ABI)
-        const calldata = iface.encodeFunctionData("NOT_EXISTING_FUNCTION", [trader1.address, Utils.toWei('100')])
-        await expect(owner.sendTransaction({to: portfolioMinter.address, data: calldata}))
-            .to.be.revertedWith("")
-    })
+        const ABI = ["function NOT_EXISTING_FUNCTION(address,uint256)"];
+        const iface = new ethers.utils.Interface(ABI);
+        const calldata = iface.encodeFunctionData("NOT_EXISTING_FUNCTION", [trader1.address, Utils.toWei('100')]);
+
+        // 1. Unknown selector with 0 value hits explicit fallback() revert
+        await expect(owner.sendTransaction({ to: portfolioMinter.address, data: calldata }))
+            .to.be.revertedWith("PM-NFUN-01");
+
+        // 2. Unknown selector WITH native value is also rejected (non-payable fallback)
+        await expect(owner.sendTransaction({ to: portfolioMinter.address, data: calldata, value: Utils.toWei('1') }))
+            .to.be.reverted;
+    });
 
     it("Should call real mint() from portfolioMinter successfully", async function () {
         const { trader1, owner } = await f.getAccounts();
@@ -117,7 +123,7 @@ describe("Portfolio Minter", () => {
         const portfolioMinter = await f.deployPortfolioMinterReal(portfolioSub)
 
         // fail for non-minter role
-        await expect(portfolioMinter.connect(trader1).mint(trader1.address, 100)).to.be.revertedWith("AccessControl:")
+        await expect(portfolioMinter.connect(trader1).mint(trader1.address, 100)).to.be.revertedWith(/AccessControl:/)
 
         // fail if paused
         await portfolioMinter.pause();
@@ -136,7 +142,7 @@ describe("Portfolio Minter", () => {
         attacker = await Attacker.deploy(portfolioMinter.address);
 
         // 1st defense fail if MINTER_ROLE is not added
-        await expect(attacker.attackMint()).to.be.revertedWith("AccessControl: account");
+        await expect(attacker.attackMint()).to.be.revertedWith(/AccessControl:/);
 
         // 2nd defense fail with ReentrancyGuard
         await portfolioMinter.grantRole(await portfolioMinter.MINTER_ROLE(), attacker.address);

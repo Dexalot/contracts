@@ -121,8 +121,8 @@ describe("Exchange Sub", function () {
     });
 
     beforeEach(async function () {
-        const portfolioContracts = await f.deployCompletePortfolio(true);
-        portfolioMain = portfolioContracts.portfolioMainnet;
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+        portfolioMain = portfolioContracts.portfolioMain;
         portfolioSub = portfolioContracts.portfolioSub;
 
         orderBooks = await f.deployOrderBooks()
@@ -143,7 +143,7 @@ describe("Exchange Sub", function () {
 
         it("Should pause and unpause for upgrade from the admin account", async function () {
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).pauseForUpgrade(true)).to.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).pauseForUpgrade(true)).to.be.revertedWith(/AccessControl:/);
             // succeed from admin accounts
             await exchange.addAdmin(admin.address);
             await exchange.connect(admin).pauseForUpgrade(true);
@@ -156,8 +156,8 @@ describe("Exchange Sub", function () {
 
 
         it("Should pause and unpause Portfolio & tradePairs when out of synch", async function () {
-            await expect(exchange.connect(trader1).pauseForUpgrade(true)).to.revertedWith("AccessControl:");
-            await expect(tradePairs.connect(trader1).pause()).to.be.revertedWith("AccessControl: account");
+            await expect(exchange.connect(trader1).pauseForUpgrade(true)).to.be.revertedWith(/AccessControl:/);
+            await expect(tradePairs.connect(trader1).pause()).to.be.revertedWith(/AccessControl:/);
 
             await tradePairs.grantRole(await tradePairs.DEFAULT_ADMIN_ROLE(), owner.address);
             await tradePairs.connect(owner).pause();
@@ -186,10 +186,10 @@ describe("Exchange Sub", function () {
 
         it("Should use setOrderBooks correctly", async function () {
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).setOrderBooks(orderBooks.address)).to.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).setOrderBooks(orderBooks.address)).to.be.revertedWith(/AccessControl:/);
             // fail if address is zero
             const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
-            await expect(exchange.setOrderBooks(ZERO_ADDRESS)).to.revertedWith("E-OIZA-01");
+            await expect(exchange.setOrderBooks(ZERO_ADDRESS)).to.be.revertedWith("E-OIZA-01");
             // succeed from admin account
             await exchange.setOrderBooks(orderBooks.address);
             //.to.emit(Exchange, "GasAmountChanged");  // FIXME emit event in contract and check here
@@ -407,8 +407,8 @@ describe("Exchange Sub", function () {
             const mRate = ethers.BigNumber.from(5);
             const tRate = ethers.BigNumber.from(10);
             // fail from non owner accounts
-            await expect(exchange.connect(trader1).updateRate(auctionTradePairId, mRate, 0)).to.be.revertedWith("AccessControl:");
-            await expect(exchange.connect(trader2).updateRate(auctionTradePairId, tRate, 1)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).updateRate(auctionTradePairId, mRate, 0)).to.be.revertedWith(/AccessControl:/);
+            await expect(exchange.connect(trader2).updateRate(auctionTradePairId, tRate, 1)).to.be.revertedWith(/AccessControl:/);
 
             // Fail for non-auction pair
             await expect(exchange.connect(auctionAdmin).updateRate(tradePairId, mRate, 0)).to.be.revertedWith("E-OACC-04");
@@ -421,7 +421,7 @@ describe("Exchange Sub", function () {
             expect((await tradePairs.getTradePair(auctionTradePairId)).takerRate).to.be.equal(tRate);
 
             // call with wrong rate type
-            await expect(tradePairs.connect(owner).updateRate(auctionTradePairId, tRate, 2)).to.be.revertedWith("Transaction reverted");
+            await expect(tradePairs.connect(owner).updateRate(auctionTradePairId, tRate, 2)).to.be.reverted;
         });
 
         it("Should update maker and taker fee rates simultaneously with updateRates() from the auction admin account", async function () {
@@ -436,17 +436,17 @@ describe("Exchange Sub", function () {
             const mRate = ethers.BigNumber.from(5);
             const tRate = ethers.BigNumber.from(10);
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).updateRates(auctionTradePairId, mRate, tRate)).to.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).updateRates(auctionTradePairId, mRate, tRate)).to.be.revertedWith(/AccessControl:/);
             // auctionAdmin when removed
             await exchange.removeAdmin(auctionAdmin.address);
             await exchange.removeAuctionAdmin(auctionAdmin.address);
-            await expect(exchange.connect(auctionAdmin).updateRates(auctionTradePairId, mRate, tRate)).to.revertedWith("AccessControl:");
+            await expect(exchange.connect(auctionAdmin).updateRates(auctionTradePairId, mRate, tRate)).to.be.revertedWith(/AccessControl:/);
 
             // succeed from admin accounts
             await exchange.addAuctionAdmin(auctionAdmin.address);  // add auctionAdmin as well
             // auctionAdmin
             // Fail for non-auction pair
-            await expect(exchange.connect(auctionAdmin).updateRates(tradePairId, mRate, tRate)).to.revertedWith("E-OACC-04");
+            await expect(exchange.connect(auctionAdmin).updateRates(tradePairId, mRate, tRate)).to.be.revertedWith("E-OACC-04");
             await exchange.connect(auctionAdmin).updateRates(auctionTradePairId, mRate.mul(2), tRate.mul(2));
             expect((await tradePairs.getTradePair(auctionTradePairId)).makerRate).to.be.equal(mRate.mul(2));
             expect((await tradePairs.getTradePair(auctionTradePairId)).takerRate).to.be.equal(tRate.mul(2));
@@ -462,7 +462,7 @@ describe("Exchange Sub", function () {
             const mRate = ethers.BigNumber.from(5);
             const tRate = ethers.BigNumber.from(10);
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).updateAllRates(mRate, tRate)).to.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).updateAllRates(mRate, tRate)).to.be.revertedWith(/AccessControl:/);
             // succeed from admin accounts
             await exchange.updateAllRates(mRate, tRate);
             expect((await tradePairs.getTradePair(tradePairId)).makerRate).to.be.equal(mRate);
@@ -482,9 +482,9 @@ describe("Exchange Sub", function () {
 
             const minTradeAmount1 = Utils.parseUnits('5', quoteDecimals);
             // fail from non owner accounts
-            await expect(exchange.connect(trader1).setMinTradeAmount(auctionTradePairId, minTradeAmount1)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).setMinTradeAmount(auctionTradePairId, minTradeAmount1)).to.be.revertedWith(/AccessControl:/);
             // Fail for non-auction pair
-            await expect(exchange.connect(auctionAdmin).setMinTradeAmount(tradePairId, minTradeAmount1)).to.revertedWith("E-OACC-04");
+            await expect(exchange.connect(auctionAdmin).setMinTradeAmount(tradePairId, minTradeAmount1)).to.be.revertedWith("E-OACC-04");
             // succeed from owner accounts
             await exchange.connect(auctionAdmin).setMinTradeAmount(auctionTradePairId, minTradeAmount1);
             expect(await exchange.getMinTradeAmount(auctionTradePairId)).to.be.equal(minTradeAmount1);
@@ -501,9 +501,9 @@ describe("Exchange Sub", function () {
 
             const maxTradeAmount1 = Utils.parseUnits('250', quoteDecimals);
             // fail from non owner accounts
-            await expect(exchange.connect(trader1).setMaxTradeAmount(auctionTradePairId, maxTradeAmount1)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).setMaxTradeAmount(auctionTradePairId, maxTradeAmount1)).to.be.revertedWith(/AccessControl:/);
             // Fail for non-auction pair
-            await expect(exchange.connect(auctionAdmin).setMaxTradeAmount(tradePairId, maxTradeAmount1)).to.revertedWith("E-OACC-04");
+            await expect(exchange.connect(auctionAdmin).setMaxTradeAmount(tradePairId, maxTradeAmount1)).to.be.revertedWith("E-OACC-04");
             // succeed from owner accounts
             await exchange.connect(auctionAdmin).setMaxTradeAmount(auctionTradePairId, maxTradeAmount1);
             expect(await exchange.getMaxTradeAmount(auctionTradePairId)).to.be.equal(maxTradeAmount1);
@@ -511,7 +511,7 @@ describe("Exchange Sub", function () {
 
         it("Should set and get tradepairs contract address correctly", async function () {
             // fail for non admin account
-            await expect(exchange.connect(trader1).setTradePairs(tradePairs.address)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).setTradePairs(tradePairs.address)).to.be.revertedWith(/AccessControl:/);
             // succeed for admin account
             await exchange.setTradePairs(tradePairs.address);
             expect(await exchange.getTradePairsAddr()).to.be.equal(tradePairs.address);
@@ -521,8 +521,8 @@ describe("Exchange Sub", function () {
 
 
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).addToken(quoteSymbol, quoteToken.address, srcChainId, await quoteToken.decimals(), await quoteToken.decimals(), mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals), quoteSymbol)).to.revertedWith("AccessControl:");
-            await expect(exchange.addToken(quoteSymbol, quoteToken.address, srcChainId, await quoteToken.decimals(), await quoteToken.decimals(), mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals), quoteSymbol)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).addToken(quoteSymbol, quoteToken.address, srcChainId, await quoteToken.decimals(), await quoteToken.decimals(), mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals), quoteSymbol)).to.be.revertedWith(/AccessControl:/);
+            await expect(exchange.addToken(quoteSymbol, quoteToken.address, srcChainId, await quoteToken.decimals(), await quoteToken.decimals(), mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals), quoteSymbol)).to.be.revertedWith(/AccessControl:/);
             // succeed from admin accounts
             await exchange.connect(auctionAdmin).addToken(quoteSymbol, quoteToken.address, srcChainId, await quoteToken.decimals(), await quoteToken.decimals(), mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals), quoteSymbol);
             const tokenList = await portfolioSub.getTokenList();
@@ -549,10 +549,10 @@ describe("Exchange Sub", function () {
 
             const auctionMode = 2;
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).setAuctionMode(auctionTradePairId, auctionMode)).to.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).setAuctionMode(auctionTradePairId, auctionMode)).to.be.revertedWith(/AccessControl:/);
 
             // Fail for non-auction pair
-            await expect(exchange.connect(auctionAdmin).setAuctionMode(tradePairId, auctionMode)).to.revertedWith("E-OACC-04");
+            await expect(exchange.connect(auctionAdmin).setAuctionMode(tradePairId, auctionMode)).to.be.revertedWith("E-OACC-04");
 
             // succeed from admin accounts
             await exchange.connect(auctionAdmin).setAuctionMode(auctionTradePairId, auctionMode);
@@ -569,7 +569,7 @@ describe("Exchange Sub", function () {
             await f.addTradePair(exchange, pair, defaultPairSettings)
 
             // fail from non admin accounts
-            await expect(exchange.connect(trader1).pauseTrading(true)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(trader1).pauseTrading(true)).to.be.revertedWith(/AccessControl:/);
 
             // // succeed from admin accounts
             await exchange.pauseTrading(true);
@@ -598,9 +598,9 @@ describe("Exchange Sub", function () {
             await exchange.connect(admin).pauseTradePair(tradePairId, false);
             await exchange.connect(admin).pauseTradePair(tradePairId, true);
             // set auction mode to 4 (paused) by auction admin
-            await expect(exchange.connect(admin).setAuctionMode(tradePairId,  4)).to.be.revertedWith("AccessControl:");
+            await expect(exchange.connect(admin).setAuctionMode(tradePairId,  4)).to.be.revertedWith(/AccessControl:/);
             // Fail for non-auction pair
-            await expect(exchange.connect(auctionAdmin).setAuctionMode(tradePairId,  4)).to.revertedWith("E-OACC-04");
+            await expect(exchange.connect(auctionAdmin).setAuctionMode(tradePairId,  4)).to.be.revertedWith("E-OACC-04");
 
 
             // with auction mode set to 4 (paused) auction admin can pause a trade pair

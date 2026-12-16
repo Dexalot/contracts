@@ -165,11 +165,11 @@ describe('DexalotTokenOFT', () => {
     const txReq = OftFactory.getDeployTransaction('Dexalot Token', 'DXTR', arbLZV2Endpoint.address, owner.address)
 
     const salt = ethers.utils.randomBytes(32);
-    await expect(create3Factory.connect(userA).deploy(salt, txReq.data!, {value: txReq.value})).to.be.revertedWith('Ownable:');
+    await expect(create3Factory.connect(userA).deploy(salt, txReq.data!, {value: txReq.value})).to.be.revertedWith(/Ownable:/);
   })
 
   it('should fail to rename symbol for non owner', async() => {
-    await expect(dexalotOftAvax.connect(userA).renameSymbol('DXTR1')).to.be.revertedWith('Ownable:');
+    await expect(dexalotOftAvax.connect(userA).renameSymbol('DXTR1')).to.be.revertedWith(/Ownable:/);
   })
 
   it('should successfully rename symbol for owner', async() => {

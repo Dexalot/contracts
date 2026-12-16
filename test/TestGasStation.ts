@@ -26,7 +26,7 @@ import { ethers, upgrades } from "hardhat";
      beforeEach(async function () {
         GasStation = await ethers.getContractFactory("GasStation") as GasStation__factory;
 
-         const portfolioContracts = await f.deployCompletePortfolio(true);
+         const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
          portfolioSub = portfolioContracts.portfolioSub;
          gasStation = portfolioContracts.gasStation;
      });
@@ -64,14 +64,14 @@ import { ethers, upgrades } from "hardhat";
         await expect(gasStation.setGasAmount(ethers.utils.parseEther("0")))
         .to.be.revertedWith("GS-ASBTZ-02")
         await expect(gasStation.connect(trader1).setGasAmount(ethers.utils.parseEther("0.5")))
-        .to.be.revertedWith("AccessControl: account")
+        .to.be.revertedWith(/AccessControl:/)
     });
 
     it("Should withdraw native", async () => {
         const { owner, trader1 } = await f.getAccounts();
 
         await expect(gasStation.connect(trader1).withdrawNative(ethers.utils.parseEther("50")))
-        .to.be.revertedWith("AccessControl: account")
+        .to.be.revertedWith(/AccessControl:/)
 
         await expect(gasStation.withdrawNative(ethers.utils.parseEther("0")))
         .to.be.revertedWith("GS-ASBTZ-03")
@@ -89,7 +89,7 @@ import { ethers, upgrades } from "hardhat";
         const { trader1, trader2 } = await f.getAccounts();
         const defaultGas = await gasStation.gasAmount();
         await expect(gasStation.connect(trader1).requestGas(trader1.address, defaultGas))
-        .to.be.revertedWith("AccessControl: account")
+        .to.be.revertedWith(/AccessControl:/)
 
         await gasStation.grantRole(await gasStation.SWAPPER_ROLE(), trader1.address);
 
@@ -113,7 +113,7 @@ import { ethers, upgrades } from "hardhat";
         const gasRequested = defaultGas.div(2);
 
         await expect(gasStation.connect(trader1).requestGas(trader1.address, gasRequested))
-        .to.be.revertedWith("AccessControl: account")
+        .to.be.revertedWith(/AccessControl:/)
 
         await gasStation.grantRole(await gasStation.SWAPPER_ROLE(), trader1.address);
 
@@ -148,7 +148,7 @@ import { ethers, upgrades } from "hardhat";
         await gasStation.grantRole(await gasStation.SWAPPER_ROLE(), trader1.address);
 
         // fail for others not in pauser role
-        await expect(gasStation.connect(trader1).pause()).to.be.revertedWith("AccessControl: account");
+        await expect(gasStation.connect(trader1).pause()).to.be.revertedWith(/AccessControl:/);
 
         // succeed for pausers
         await gasStation.pause();
@@ -157,7 +157,7 @@ import { ethers, upgrades } from "hardhat";
         .to.be.revertedWith("Pausable: paused")
 
         // fail for others not in pauser role
-        await expect(gasStation.connect(trader1).unpause()).to.be.revertedWith("AccessControl: account");
+        await expect(gasStation.connect(trader1).unpause()).to.be.revertedWith(/AccessControl:/);
 
         // succeed for pausers
         await gasStation.unpause();
@@ -172,8 +172,9 @@ import { ethers, upgrades } from "hardhat";
         const iface = new ethers.utils.Interface(ABI)
         const calldata = iface.encodeFunctionData("NOT_EXISTING_FUNCTION", [trader1.address, Utils.toWei('100')])
         await expect(owner.sendTransaction({to: gasStation.address, data: calldata}))
-            .to.be.revertedWith("")
+            .to.be.revertedWith("GS-NFUN-01");
+        await expect(owner.sendTransaction({to: gasStation.address, data: calldata, value: Utils.toWei('1')}))
+            .to.be.reverted;
     })
-
 
  });

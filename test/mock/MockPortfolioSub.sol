@@ -28,7 +28,8 @@ contract MockPortfolioSub {
             symbol: isTokenSet[symbol] ? symbol : bytes32(0),
             symbolId: symbol,
             sourceChainSymbol: symbol,
-            isVirtual: false
+            isVirtual: false,
+            yieldStakeBps: 0
         });
         return details;
     }

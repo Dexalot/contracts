@@ -18,7 +18,7 @@ import "./interfaces/IMainnetRFQ.sol";
 
 contract ExchangeMain is Exchange {
     // version
-    bytes32 public constant VERSION = bytes32("2.3.0");
+    bytes32 public constant VERSION = bytes32("2.3.1");
 
     // price feed contract address from Chainlink Oracle set externally with setPriceFeed as part of deployment
     address internal priceFeed; //Obsolete as of Jan 1, 2026
@@ -96,31 +96,4 @@ contract ExchangeMain is Exchange {
         );
     }
 
-    /**
-     * @notice  Adds trusted contract to portfolio
-     * @dev     Exchange needs to be DEFAULT_ADMIN on the Portfolio
-     * @param   _contract  address of trusted contract
-     * @param   _name  name of trusted contract
-     */
-    function addTrustedContract(address _contract, string calldata _name) external onlyRole(AUCTION_ADMIN_ROLE) {
-        IPortfolioMain(address(portfolio)).addTrustedContract(_contract, _name);
-    }
-
-    /**
-     * @param   _contract  address to check
-     * @dev     Exchange needs to be DEFAULT_ADMIN on the Portfolio
-     * @return  bool  true if contract is trusted
-     */
-    function isTrustedContract(address _contract) external view returns (bool) {
-        return IPortfolioMain(address(portfolio)).isTrustedContract(_contract);
-    }
-
-    /**
-     * @notice  Removes trusted contract from portfolio
-     * @dev     Exchange needs to be DEFAULT_ADMIN on the Portfolio
-     * @param   _contract  address of trusted contract
-     */
-    function removeTrustedContract(address _contract) external onlyRole(AUCTION_ADMIN_ROLE) {
-        IPortfolioMain(address(portfolio)).removeTrustedContract(_contract);
-    }
 }

@@ -42,9 +42,9 @@ describe("ICMApp", () => {
     trader1 = accounts.trader1;
     relayer = accounts.other1;
 
-    const portfolioContracts = await f.deployCompletePortfolio(true);
+    const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
     portfolioBridgeMain = portfolioContracts.portfolioBridgeMainnet;
-    portfolioMain = portfolioContracts.portfolioMainnet;
+    portfolioMain = portfolioContracts.portfolioMain;
     portfolioBridgeSub = portfolioContracts.portfolioBridgeSub;
     rfq = portfolioContracts.mainnetRFQ;
   });
@@ -56,8 +56,12 @@ describe("ICMApp", () => {
     });
   });
 
-  beforeEach(async () => {
-    const ICMApp = await ethers.getContractFactory("ICMApp") ;
+beforeEach(async () => {
+    await network.provider.send("hardhat_setBalance", [
+      owner.address,
+      ethers.utils.hexlify(ethers.utils.parseEther("10")),
+    ]);
+    const ICMApp = await ethers.getContractFactory("ICMApp");
     icmAppMain = await upgrades.deployProxy(
       // 0xF86Cb19Ad8405AEFa7d09C778215D2Cb6eBfB228 = teleporter registry on fuji testnet
       ICMApp, ["0xF86Cb19Ad8405AEFa7d09C778215D2Cb6eBfB228", 1, owner.address]) as ICMApp;
@@ -73,11 +77,12 @@ describe("ICMApp", () => {
     await expect(icmAppMain.initialize(
         "0xF86Cb19Ad8405AEFa7d09C778215D2Cb6eBfB228", 1, owner.address
     ))
-    .to.be.revertedWith("InvalidInitialization()");
+    .to.be.revertedWithCustomError(icmAppMain, "InvalidInitialization");
   });
 
   it("Should fail to setPortfolioBridge if not owner", async () => {
-    await expect(icmAppMain.connect(trader1).setPortfolioBridge(portfolioBridgeMain.address)).to.be.revertedWith("OwnableUnauthorizedAccount");
+    await expect(icmAppMain.connect(trader1).setPortfolioBridge(portfolioBridgeMain.address))
+      .to.be.revertedWithCustomError(icmAppMain, "OwnableUnauthorizedAccount");
   });
 
   it("Should setPortfolioBridge if owner", async () => {
@@ -86,7 +91,8 @@ describe("ICMApp", () => {
   });
 
   it("Should fail to setRelayers if not owner", async () => {
-    await expect(icmAppMain.connect(trader1).setRelayers(subnetBlockchainID, [portfolioBridgeMain.address])).to.be.revertedWith("OwnableUnauthorizedAccount");
+    await expect(icmAppMain.connect(trader1).setRelayers(subnetBlockchainID, [portfolioBridgeMain.address]))
+      .to.be.revertedWithCustomError(icmAppMain, "OwnableUnauthorizedAccount");
   });
 
   it("Should fail to setRelayers if empty array", async () => {
@@ -99,7 +105,8 @@ describe("ICMApp", () => {
   });
 
   it("Should fail to addRelayer if not owner", async () => {
-    await expect(icmAppMain.connect(trader1).addRelayer(subnetBlockchainID, portfolioBridgeMain.address)).to.be.revertedWith("OwnableUnauthorizedAccount");
+    await expect(icmAppMain.connect(trader1).addRelayer(subnetBlockchainID, portfolioBridgeMain.address))
+      .to.be.revertedWithCustomError(icmAppMain, "OwnableUnauthorizedAccount");
   });
 
   it("Should fail to addRelayer if zero address", async () => {
@@ -112,7 +119,8 @@ describe("ICMApp", () => {
   });
 
   it("Should fail to clearRelayers if not owner", async () => {
-    await expect(icmAppMain.connect(trader1).clearRelayers(subnetBlockchainID)).to.be.revertedWith("OwnableUnauthorizedAccount");
+    await expect(icmAppMain.connect(trader1).clearRelayers(subnetBlockchainID))
+      .to.be.revertedWithCustomError(icmAppMain, "OwnableUnauthorizedAccount");
   });
 
   it("Should successfully clearRelayers if owner", async () => {
@@ -123,7 +131,8 @@ describe("ICMApp", () => {
   });
 
   it("Should fail to setGasLimit if not owner", async () => {
-    await expect(icmAppMain.connect(trader1).setGasLimit(0, 100000)).to.be.revertedWith("OwnableUnauthorizedAccount");
+    await expect(icmAppMain.connect(trader1).setGasLimit(0, 100000))
+      .to.be.revertedWithCustomError(icmAppMain, "OwnableUnauthorizedAccount");
   });
 
   it("Should successfully setGasLimit if owner", async () => {
@@ -152,7 +161,9 @@ describe("ICMApp", () => {
 
     await icmAppMain.setPortfolioBridge(portfolioBridgeMain.address);
     const randRemoteAddress = Utils.addressToBytes32(trader1.address);
-    await expect(portfolioBridgeMain.setTrustedRemoteAddress(2, dexalotSubnet.chainListOrgId, subnetBlockchainID, randRemoteAddress, false)).to.be.revertedWith("PB-BCNE-01");
+    await expect(
+      portfolioBridgeMain.setTrustedRemoteAddress(2, dexalotSubnet.chainListOrgId, subnetBlockchainID, randRemoteAddress, false)
+    ).to.be.revertedWithCustomError(portfolioBridgeMain, "BridgeNotEnabled");
   });
 
   it("Should fail to send message if gas limit not set", async () => {
@@ -176,8 +187,8 @@ describe("ICMApp", () => {
     await icmAppMain.setPortfolioBridge(owner.address);
     const msgType = 0
     await icmAppMain.setGasLimit(msgType, 100000);
-    // reverts with empty string at precompile
-    await expect(icmAppMain.sendMessage(dexalotSubnet.chainListOrgId, "0x01", msgType, owner.address)).to.be.revertedWith("")
+    // reverts without reason (empty revert data) at precompile
+    await expect(icmAppMain.sendMessage(dexalotSubnet.chainListOrgId, "0x01", msgType, owner.address)).to.be.reverted;
   });
 
   it("Should successfully receive message from teleporter messenger", async () => {
@@ -226,6 +237,8 @@ describe("ICMApp", () => {
       value: ethers.utils.parseEther("1"),
     })
 
+    await f.depositNative(portfolioMain, owner, "0.5");
+
     await icmAppSub.setPortfolioBridge(portfolioBridgeSub.address);
     const randRemoteAddress = Utils.addressToBytes32(trader1.address);
     await portfolioBridgeSub.grantRole(await portfolioBridgeSub.BRIDGE_USER_ROLE(), owner.address);
@@ -242,7 +255,8 @@ describe("ICMApp", () => {
   });
 
   it("Should fail to setNativeBridgeFee if not owner", async () => {
-    await expect(icmAppMain.connect(trader1).setNativeBridgeFee(0, 0)).to.be.revertedWith("OwnableUnauthorizedAccount");
+    await expect(icmAppMain.connect(trader1).setNativeBridgeFee(0, 0))
+      .to.be.revertedWithCustomError(icmAppMain, "OwnableUnauthorizedAccount");
   });
 
   it("Should setNativeBridgeFee + getBridgeFee correctly", async () => {
@@ -330,16 +344,17 @@ describe("ICMApp", () => {
     }
   })
 
-  it("Should fail to refund icm additional fee where sender address is invalid", async() => {
+it("Should fail to refund icm additional fee where sender address is invalid", async () => {
     const nonce = 0;
     const transaction = 1;
-    const traderAddress = rfq.address;
+    // Use a contract without payable receive()/fallback() so the native refund reverts
+    const traderAddress = icmAppMain.address;
     const trader = Utils.addressToBytes32(traderAddress);
     const symbol = Utils.fromUtf8("AVAX");
     const quantity = Utils.toWei("10");
     const timestamp = BigNumber.from(await f.latestTime());
 
-    const { dexalotSubnet} = f.getChains();
+    const { dexalotSubnet } = f.getChains();
 
     const xfer = {
       nonce,
@@ -358,8 +373,12 @@ describe("ICMApp", () => {
     await portfolioBridgeMain.setTrustedRemoteAddress(2, dexalotSubnet.chainListOrgId, subnetBlockchainID, Utils.addressToBytes32(icmAppMain.address), true);
     await icmAppMain.setGasLimit(1, 1000000);
 
-    const bridgeFee = await icmAppMain['getBridgeFee(uint32)'](dexalotSubnet.chainListOrgId);
+    const bridgeFee = await icmAppMain["getBridgeFee(uint32)"](dexalotSubnet.chainListOrgId);
 
-    await expect(portfolioBridgeMain.sendXChainMessage(defaultDestinationChainId, 2, xfer, traderAddress, { value: bridgeFee.add(Utils.toWei("0.01")) })).to.be.revertedWith("PB-UFPR-02");
-  })
+    await expect(
+      portfolioBridgeMain.sendXChainMessage(defaultDestinationChainId, 2, xfer, traderAddress, {
+        value: bridgeFee.add(Utils.toWei("0.01")),
+      })
+    ).to.be.revertedWithCustomError(portfolioBridgeMain, "FeeRefundFailed");
+  });
 });

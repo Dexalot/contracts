@@ -104,7 +104,8 @@ const tokenStruct: IPortfolio.TokenDetailsStruct = {decimals : 18,
     symbol: ethers.constants.HashZero,
     symbolId: ethers.constants.HashZero,
     sourceChainSymbol:ethers.constants.HashZero,
-    isVirtual:false
+    isVirtual: false,
+    yieldStakeBps: 0,
 };
 
 const alotWithdrawnToGasTankMultiplier = 10;  // 1 if token swap 10 if ALOT is withdrawn from portfolio to wallet
@@ -259,8 +260,8 @@ before(async function () {
 });
 
 beforeEach(async function () {
-    const portfolioContracts = await f.deployCompletePortfolio(true);
-    portfolioMain = portfolioContracts.portfolioMainnet;
+    const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+    portfolioMain = portfolioContracts.portfolioMain;
     portfolio = portfolioContracts.portfolioSub;
     gasStation = portfolioContracts.gasStation;
     alot = portfolioContracts.alot;
@@ -337,7 +338,7 @@ beforeEach(async function () {
                                             tokenStruct,  quoteDisplayDecimals,
                                             Utils.parseUnits(minTradeAmount.toString(), quoteDecimals),
                                             Utils.parseUnits(maxTradeAmount.toString(), quoteDecimals), mode))
-                                            .to.be.revertedWith("AccessControl:");
+                                            .to.be.revertedWith(/AccessControl:/);
 
         await f.addTradePair(exchange, pair, defaultPairSettings)
 
@@ -388,7 +389,7 @@ beforeEach(async function () {
         sellOrder.clientOrderId = await Utils.getClientOrderId(ethers.provider, trader1.address,3);
         await tradePairs.connect(trader1).addNewOrder(sellOrder);
         await expect(tradePairs.connect(trader1).removeTradePair(tradePairId))
-                .to.be.revertedWith("AccessControl:");
+                .to.be.revertedWith(/AccessControl:/);
 
         await expect(tradePairs.removeTradePair(tradePairId))
                 .to.be.revertedWith("T-RMTP-01");
@@ -432,8 +433,8 @@ beforeEach(async function () {
         const mRate = ethers.BigNumber.from(5);
         const tRate = ethers.BigNumber.from(10);
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).updateRate(tradePairId, mRate, 0)).to.be.revertedWith("AccessControl:");
-        await expect(tradePairs.connect(trader2).updateRate(tradePairId, tRate, 1)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).updateRate(tradePairId, mRate, 0)).to.be.revertedWith(/AccessControl:/);
+        await expect(tradePairs.connect(trader2).updateRate(tradePairId, tRate, 1)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).updateRate(tradePairId, mRate, 0);
         expect((await tradePairs.getTradePair(tradePairId)).makerRate).to.be.equal(mRate);
@@ -441,13 +442,13 @@ beforeEach(async function () {
         expect((await tradePairs.getTradePair(tradePairId)).takerRate).to.be.equal(tRate);
 
         // call with wrong rate type
-        await expect(tradePairs.connect(owner).updateRate(tradePairId, tRate, 2)).to.be.revertedWith("Transaction reverted");
+        await expect(tradePairs.connect(owner).updateRate(tradePairId, tRate, 2)).to.be.reverted;
     });
 
     it("Should update max number of fills from the owner account", async function () {
         expect(await tradePairs.maxNbrOfFills()).to.be.equal(ethers.BigNumber.from(100));
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setMaxNbrOfFills(10)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setMaxNbrOfFills(10)).to.be.revertedWith(/AccessControl:/);
         //Fail for less than 10
         await expect(tradePairs.setMaxNbrOfFills(9)).to.be.revertedWith("T-MNOE-01");
         // succeed from owner accounts
@@ -464,7 +465,7 @@ beforeEach(async function () {
         await f.addTradePair(exchange, pair, defaultPairSettings)
 
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).addOrderType(tradePairId, 0)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).addOrderType(tradePairId, 0)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).addOrderType(tradePairId, ethers.BigNumber.from(0));
         await tradePairs.connect(owner).addOrderType(tradePairId, ethers.BigNumber.from(1));
@@ -473,7 +474,7 @@ beforeEach(async function () {
         expect(allowedOrderTypes[0]).to.be.equal(ethers.BigNumber.from(1));
         expect(allowedOrderTypes[1]).to.be.equal(ethers.BigNumber.from(0));
         // fail for non-admin
-        await expect(tradePairs.connect(trader1).removeOrderType(tradePairId, ethers.BigNumber.from(0))).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).removeOrderType(tradePairId, ethers.BigNumber.from(0))).to.be.revertedWith(/AccessControl:/);
         // succeed for admin
         await tradePairs.connect(owner).removeOrderType(tradePairId, ethers.BigNumber.from(0));
         allowedOrderTypes = await tradePairs.getAllowedOrderTypes(tradePairId);
@@ -493,7 +494,7 @@ beforeEach(async function () {
 
         let minTradeAmount1 = Utils.parseUnits('50', quoteDecimals);
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setMinTradeAmount(tradePairId, minTradeAmount1)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setMinTradeAmount(tradePairId, minTradeAmount1)).to.be.revertedWith(/AccessControl:/);
         // minPostAmount initializes as teh same as MinTradeAmount =10
         // Can't set it more than 10
         await expect(tradePairs.connect(owner).setMinTradeAmount(tradePairId, minTradeAmount1)).to.be.revertedWith("T-MTMP-01");
@@ -510,7 +511,7 @@ beforeEach(async function () {
 
         const maxTradeAmount1 = Utils.parseUnits('250', quoteDecimals);
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setMaxTradeAmount(tradePairId, maxTradeAmount1)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setMaxTradeAmount(tradePairId, maxTradeAmount1)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).setMaxTradeAmount(tradePairId, maxTradeAmount1);
         expect((await tradePairs.getTradePair(tradePairId)).maxTradeAmount).to.be.equal(maxTradeAmount1);
@@ -524,7 +525,7 @@ beforeEach(async function () {
 
         let minPostAmount = Utils.parseUnits('5', quoteDecimals);
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setMinPostAmount(tradePairId, minPostAmount)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setMinPostAmount(tradePairId, minPostAmount)).to.be.revertedWith(/AccessControl:/);
         // minPostAmount initializes as teh same as MinTradeAmount =10
         // Can't set it less than 10
         await expect(tradePairs.connect(owner).setMinPostAmount(tradePairId, minPostAmount)).to.be.revertedWith("T-MTMP-01");
@@ -544,8 +545,8 @@ beforeEach(async function () {
 
         const displayDecimals = 2;
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setDisplayDecimals(tradePairId, displayDecimals, Boolean(1))).to.be.revertedWith("AccessControl:");
-        await expect(tradePairs.connect(trader1).setDisplayDecimals(tradePairId, displayDecimals, Boolean(0))).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setDisplayDecimals(tradePairId, displayDecimals, Boolean(1))).to.be.revertedWith(/AccessControl:/);
+        await expect(tradePairs.connect(trader1).setDisplayDecimals(tradePairId, displayDecimals, Boolean(0))).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).setDisplayDecimals(tradePairId, displayDecimals, Boolean(1));
         expect((await tradePairs.getTradePair(tradePairId)).baseDisplayDecimals).to.be.equal(displayDecimals);
@@ -560,7 +561,7 @@ beforeEach(async function () {
 
         const allowedSlippagePercent = 25;
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setAllowedSlippagePercent(tradePairId, allowedSlippagePercent)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setAllowedSlippagePercent(tradePairId, allowedSlippagePercent)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).setAllowedSlippagePercent(tradePairId, allowedSlippagePercent);
         expect((await tradePairs.getTradePair(tradePairId)).allowedSlippagePercent).to.be.equal(allowedSlippagePercent);
@@ -573,7 +574,7 @@ beforeEach(async function () {
 
         // fail for non owner
         await expect(portfolioSubHelper.connect(trader1).setTakerFeeCap(tradePairId, trader2.address, TENK))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         // zero address rejected
         await expect(portfolioSubHelper.setTakerFeeCap(tradePairId, ethers.constants.AddressZero, TENK))
@@ -802,7 +803,7 @@ beforeEach(async function () {
         // mint some tokens for trader1
         await quoteToken.mint(trader1.address, Utils.parseUnits('10000', quoteDecimals));
 
-        expect(portfolioMain.addToken(Utils.fromUtf8(quoteTokenStr), quoteAssetAddr, quoteDecimals, quoteDecimals, '0', ethers.utils.parseUnits('0.5',quoteDecimals))).to.be.revertedWith("P-TSDM-01");
+        await expect(portfolioMain.addToken(Utils.fromUtf8(quoteTokenStr), quoteAssetAddr, quoteDecimals, quoteDecimals, '0', ethers.utils.parseUnits('0.5',quoteDecimals))).to.be.revertedWithCustomError(portfolioMain, "TokenSymbolMismatch");
         expect(portfolio.addToken(Utils.fromUtf8(quoteTokenStr), quoteAssetAddr, srcChainId, quoteDecimals, quoteDecimals, mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals),Utils.fromUtf8(quoteTokenStr))).to.be.revertedWith("P-TSDM-01");
         // deposit some native to portfolio for trader1
         await f.depositNative(portfolioMain, trader1, defaultNativeDeposit)
@@ -3098,7 +3099,7 @@ beforeEach(async function () {
 
         const auctionMode = 2;
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).setAuctionMode(tradePairId, auctionMode)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).setAuctionMode(tradePairId, auctionMode)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).setAuctionMode(tradePairId, auctionMode);
 
@@ -3109,12 +3110,12 @@ beforeEach(async function () {
 
     it("Should pause and unpause TradePairs from the owner account", async function () {
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).pause()).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).pause()).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).pause();
         expect(await tradePairs.paused()).to.be.true;
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).unpause()).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).unpause()).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).unpause();
         expect(await tradePairs.paused()).to.be.false;
@@ -3134,9 +3135,8 @@ beforeEach(async function () {
         // mint some tokens for trader1
         await quoteToken.mint(trader1.address, Utils.parseUnits('10000', quoteDecimals));
 
-        expect(portfolioMain.addToken(Utils.fromUtf8(quoteTokenStr), quoteAssetAddr, quoteDecimals, quoteDecimals, '0', ethers.utils.parseUnits('0.5',quoteDecimals))).to.be.revertedWith("P-TSDM-01");
+        await expect(portfolioMain.addToken(Utils.fromUtf8(quoteTokenStr), quoteAssetAddr, quoteDecimals, quoteDecimals, '0', ethers.utils.parseUnits('0.5',quoteDecimals))).to.be.revertedWithCustomError(portfolioMain, "TokenSymbolMismatch");
         expect(portfolio.addToken(Utils.fromUtf8(quoteTokenStr), quoteAssetAddr, srcChainId, quoteDecimals, quoteDecimals, mode, '0', ethers.utils.parseUnits('0.5',quoteDecimals),Utils.fromUtf8(quoteTokenStr))).to.be.revertedWith("P-TSDM-01");
-
         // deposit some native to portfolio for trader1
         await f.depositNative(portfolioMain, trader1, defaultNativeDeposit)
         expect((await portfolio.getBalance(trader1.address, baseSymbol))[0]).to.equal(Utils.parseUnits('3000', baseDecimals));
@@ -3150,13 +3150,13 @@ beforeEach(async function () {
         await f.addTradePair(exchange, pair, pairSettings)
 
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).postOnly(pair.tradePairId, true)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).postOnly(pair.tradePairId, true)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).postOnly(pair.tradePairId, true);
         const tp1 = await tradePairs.getTradePair(pair.tradePairId);
         expect(tp1.postOnly).to.be.true;
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).postOnly(pair.tradePairId, false)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).postOnly(pair.tradePairId, false)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).postOnly(pair.tradePairId, false);
         const tp2 = await tradePairs.getTradePair(pair.tradePairId);
@@ -3219,7 +3219,7 @@ beforeEach(async function () {
         await f.addTradePair(exchange, pair, defaultPairSettings)
 
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).pauseTradePair(tradePairId, true)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).pauseTradePair(tradePairId, true)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).pauseTradePair(tradePairId, true);
         // fail addOrder
@@ -3257,7 +3257,7 @@ beforeEach(async function () {
         await f.addTradePair(exchange, pair, defaultPairSettings)
 
         // fail from non owner accounts
-        await expect(tradePairs.connect(trader1).pauseAddOrder(tradePairId, true)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).pauseAddOrder(tradePairId, true)).to.be.revertedWith(/AccessControl:/);
         // succeed from owner accounts
         await tradePairs.connect(owner).pauseAddOrder(tradePairId, true);
         await expect(tradePairs.connect(trader1).addNewOrder(buyOrder)).to.be.revertedWith("T-AOPA-01");
@@ -3285,7 +3285,7 @@ beforeEach(async function () {
 
         // fail for non-admin account
         await expect(tradePairs.connect(trader1).setAuctionVaultAdress(tradePairId, owner.address))
-                        .to.be.revertedWith("AccessControl:");
+                        .to.be.revertedWith(/AccessControl:/);
         // succeed for owner
         await tradePairs.connect(owner).setAuctionVaultAdress(tradePairId, trader1.address)
         expect((await tradePairs.getAuctionVaultAdress(tradePairId))).to.equal(trader1.address)
@@ -3909,7 +3909,7 @@ beforeEach(async function () {
 
         const isBuyBook = true;
         // fail from non-owner account
-        await expect(tradePairs.connect(trader1).unsolicitedCancel(tradePairId, isBuyBook, 10)).to.be.revertedWith("AccessControl:");
+        await expect(tradePairs.connect(trader1).unsolicitedCancel(tradePairId, isBuyBook, 10)).to.be.revertedWith(/AccessControl:/);
 
         await expect(tradePairs.unsolicitedCancel(tradePairId, isBuyBook, 10)).to.be.revertedWith("T-PPAU-04");
         // should succeed even when tradePairs is paused

@@ -7,29 +7,21 @@ import "./interfaces/IDelayedTransfers.sol";
 import "./PortfolioBridgeMain.sol";
 import "./interfaces/IInventoryManager.sol";
 import "./library/UtilsLibrary.sol";
+import "./library/DexalotErrors.sol";
+import "./library/PortfolioErrors.sol";
+import "./library/PortfolioBridgeErrors.sol";
 
 /**
- * @title PortfolioBridgeSub: Bridge aggregator and message relayer for Dexalot L1(subnet) using multiple
- * different bridges
- * @notice This contracts checks volume and threshold limits for withdrawals if they are enabled in the
- * DelayedTransfers Contract that implements delayedTransfers as well as volume caps per epoch per token
- * @dev Unlike PortfolioBridgeMain, PortfolioBridgeSub has its own internal list of tokenDetailsMapById and
- * tokenInfoMapBySymbolChainId because it has to keep track of the tokenDetails from each chain independently.
- * As a result the PortfolioSub tokenDetails are quite different than the PortfolioBridgeSub tokenDetails.
- * PortfolioBridgeSub always maps the symbol that it receives into a Dexalot L1(subnet) symbol and also attaches
- * the source chainId to the source Symbol to construct a symbolId to facilitate inventory management on receipt.
- * PortfolioSub expects the Dexalot L1(subnet) symbol. i.e USDt is mapped to (USDT43113, USDT) as symbolId and
- * Dexalot L1(subnet) symbol respectively. Similarly USDTx from another chain can also be mapped to USDC. This way
- * liquidity can be combined and traded together in a multichain implementation.
- * Similarly it keeps track of the token positions from each chain independently and it will have a different bridge
- * fee depending on the available inventory at the target chain (where the token will be withdrawn).
- * When sending back to the host chain, it maps the Dexalot L1(subnet) symbol back to the expected symbol by the host chain,
- * i.e ETH to ETH if sent back to Ethereum, ETH to WETH.e if sent to Avalanche. \
- * Symbol mapping happens in sendXChainMessageInternal on the way out. sendXChainMessageInternal uses getDestChainSymbol.
- * On the receival, the symbol mapping will happen in processPayload. getSymbolMappings is used where
- * xfer.symbol is overridden with symbolId (sourceSymbol + sourceChainId) and also the Dexalot L1(subnet) symbol is returned. \
- * The XChainXFerMessage always contains the host chain's ERC20 Symbol in xfer.symbol & source Chain id in
- * remoteChainId on the way in and out.
+ * @title   PortfolioBridgeSub
+ * @notice  Bridge aggregator, multi-chain inventory tracker, and message relayer for the Dexalot L1 (subnet).
+ *          Enforces withdrawal volume/threshold limits via `DelayedTransfers` and calculates dynamic withdrawal
+ *          bridge fees via `InventoryManager`.
+ * @dev     Unlike `PortfolioBridgeMain`, `PortfolioBridgeSub` maintains per-chain token metadata in
+ *          `tokenDetailsMapById` and `tokenInfoMapBySymbolChainId`. Inbound host-chain symbols are mapped to a
+ *          standardized Dexalot L1 symbol plus a chain-tagged `symbolId` (e.g. `USDt` from Avalanche C-Chain ->
+ *          `symbol = USDT`, `symbolId = USDT43114`) so liquidity from multiple chains can trade on a unified book
+ *          while tracking per-chain inventory independently. Outbound withdrawals reverse this mapping back to
+ *          the destination chain's expected token symbol.
  */
 
 // The code in this file is part of Dexalot project.
@@ -62,45 +54,27 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     // option => standard bridge fee multiplier
     mapping(uint256 => uint256) public optionsGasCost;
 
+    /**
+     * @notice  Returns the contract version.
+     * @return  bytes32 Semantic version encoded as bytes32 ("5.0.0").
+     */
     // solhint-disable-next-line func-name-mixedcase
     function VERSION() public pure override returns (bytes32) {
-        return bytes32("4.3.0");
+        return bytes32("5.0.0");
     }
 
     /**
-     * @notice  Adds the given token to the PortfolioBridgeSub. PortfolioBridgeSub the list will be bigger as they could
-     * be from different mainnet chains
-     * @dev     `addToken` is only callable by admin or from Portfolio when a new Dexalot L1(subnet) symbol is added for the
-     * first time. The same Dexalot L1(subnet) symbol but a different symbolId is required when adding a token to
-     * PortfolioBridgeSub. \
-     * Sample Token List in PortfolioBridgeSub: (BTC & ALOT Listed twice with 2 different chain ids) \
-     * Native symbol is also added as a token with 0 address \
-     * Symbol, SymbolId, Decimals, address, auction mode (432204: Dexalot L1 ChainId, 43114: Avalanche C-ChainId) \
-     * ALOT ALOT432204 18 0x0000000000000000000000000000000000000000 0 (Native ALOT) \
-     * ALOT ALOT43114 18 0x5FbDB2315678afecb367f032d93F642f64180aa3 0 (Avalanche ALOT) \
-     * AVAX AVAX43114 18 0x0000000000000000000000000000000000000000 0 (Avalanche Native AVAX) \
-     * BTC.b BTC.b43114 8 0x59b670e9fA9D0A427751Af201D676719a970857b 0 (Avalanche BTC.b) \
-     * BTC BTC1 18  0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6 0 (Ethereum BTC) \
-     * DEG DEG43114 18 0x99bbA657f2BbC93c02D617f8bA121cB8Fc104Acf 2 \
-     * LOST LOST43114 18 0x162A433068F51e18b7d13932F27e66a3f99E6890 0 \
-     * SLIME SLIME43114 18 0x2B0d36FACD61B71CC05ab8F3D2355ec3631C0dd5 0 \
-     * USDC USDC43114 6 0xD5ac451B0c50B9476107823Af206eD814a2e2580 0 \
-     * USDt USDt43114 6 0x38a024C0b412B9d1db8BC398140D00F5Af3093D4 0 \
-     * WETH.e WETH.e43114 18 0x02b0B4EFd909240FCB2Eb5FAe060dC60D112E3a4 0 \
-     * Note:
-     * ALOT from the Avalanche Mainnet (Line 2 in the list) will be added with a direct function call
-     * to PortfolioBridgeSub.addToken as a part of the deployment script. All other tokens have be
-     * added via PortfolioSub.addToken which also calls the same PortfolioBridgeSub function. \
-     * Similarly, ALOT from the Avalanche Mainnet can only be removed by PortfolioBridgeSub.removeToken
-     * if it was added by mistake. All other tokens should be removed with PortfolioSub.removeToken.
-     * @param   _srcChainSymbol  Source Chain Symbol of the token
-     * @param   _tokenAddress  Mainnet token address the symbol or zero address for AVAX
-     * @param   _srcChainId  Source Chain id
-     * @param   _decimals  Decimals of the token
-     * @param   _l1Decimals  Decimals of the token in the Dexalot L1
-     * param   ITradePairs.AuctionMode  irrelevant for PBridge
-     * @param   _subnetSymbol  Dexalot L1(subnet) Symbol of the token (Shared Symbol of the same token from different chains)
-     * @param   _bridgeFee  Bridge Fee
+     * @notice  Registers a host-chain token mapping in `PortfolioBridgeSub`.
+     * @dev     Callable by BRIDGE_USER_ROLE (PortfolioSub), DEFAULT_ADMIN_ROLE, or `address(this)` (via `_addNativeToken`).
+     *          `_subnetSymbol` must already exist in `PortfolioSub`. Multiple source chains can map to the same
+     *          `_subnetSymbol` using distinct `(srcChainSymbol, srcChainId)` pairs.
+     * @param   _srcChainSymbol  Token symbol on the source/host chain.
+     * @param   _tokenAddress    Token contract address on the host chain, or address(0) for native gas tokens.
+     * @param   _srcChainId      Host chain's Chainlist.org chain ID.
+     * @param   _decimals        Token decimals on the host chain.
+     * @param   _l1Decimals      Token decimals on the Dexalot L1 (subnet).
+     * @param   _subnetSymbol    Standardized Dexalot L1 (subnet) symbol shared across chains.
+     * @param   _bridgeFee       Initial base bridge fee denominated in the token's L1 decimals.
      */
     function addToken(
         bytes32 _srcChainSymbol,
@@ -112,23 +86,26 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
         bytes32 _subnetSymbol,
         uint256 _bridgeFee
     ) external override {
-        require(
-            hasRole(BRIDGE_USER_ROLE, msg.sender) ||
+        if (
+            !(hasRole(BRIDGE_USER_ROLE, msg.sender) ||
                 hasRole(DEFAULT_ADMIN_ROLE, msg.sender) ||
-                msg.sender == address(this), // called by addNativeToken function
-            "PB-OACC-01"
-        );
+                msg.sender == address(this)) // called by addNativeToken function
+        ) {
+            revert DexalotErrors.UnauthorizedCaller();
+        }
 
         IPortfolio.TokenDetails memory subnetToken = portfolio.getTokenDetails(_subnetSymbol);
-        //subnetToken.symbol from PortfolioSub is the Dexalot L1(subnet) symbol in all mappings in the PortfolioBridgeSub
-        require(subnetToken.symbol == _subnetSymbol, "PB-SDMP-01");
+        // subnetToken.symbol from PortfolioSub is the Dexalot L1(subnet) symbol in all mappings in the PortfolioBridgeSub
+        if (subnetToken.symbol != _subnetSymbol) {
+            revert PortfolioBridgeErrors.SubnetSymbolMismatch();
+        }
         bytes32 symbolId = UtilsLibrary.getIdForToken(_srcChainSymbol, _srcChainId);
 
         if (!tokenListById.contains(symbolId)) {
             tokenListById.add(symbolId);
 
             IPortfolio.TokenDetails storage tokenDetails = tokenDetailsMapById[symbolId];
-            //tokenDetails.auctionMode = _mode; //irrelevant in this context
+            // tokenDetails.auctionMode = _mode; // irrelevant in this context
             tokenDetails.decimals = _decimals;
             tokenDetails.l1Decimals = _l1Decimals;
             tokenDetails.tokenAddress = _tokenAddress;
@@ -149,18 +126,22 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Remove the token from the tokenDetailsMapById and tokenInfoMapBySymbolChainId
-     * @dev     Make sure that there are no in-flight messages
-     * @param   _srcChainSymbol  Source Chain Symbol of the token
-     * @param   _srcChainId  Source Chain id
-     * @param   _subnetSymbol  symbol of the token
+     * @notice  Removes a host-chain token mapping from `tokenDetailsMapById` and `tokenInfoMapBySymbolChainId`.
+     * @dev     Callable by BRIDGE_USER_ROLE or DEFAULT_ADMIN_ROLE while paused. Reverts if `InventoryManager`
+     *          still holds non-zero inventory for `symbolId`. The Dexalot L1 native gas token cannot be removed.
+     * @param   _srcChainSymbol  Token symbol on the source/host chain.
+     * @param   _srcChainId      Host chain's Chainlist.org chain ID.
+     * @param   _subnetSymbol    Dexalot L1 (subnet) symbol of the token.
+     * @return  deleted          True if the token entry existed and was removed, false otherwise.
      */
     function removeToken(
         bytes32 _srcChainSymbol,
         uint32 _srcChainId,
         bytes32 _subnetSymbol
     ) external override whenPaused returns (bool deleted) {
-        require(hasRole(BRIDGE_USER_ROLE, msg.sender) || hasRole(DEFAULT_ADMIN_ROLE, msg.sender), "PB-OACC-01");
+        if (!(hasRole(BRIDGE_USER_ROLE, msg.sender) || hasRole(DEFAULT_ADMIN_ROLE, msg.sender))) {
+            revert DexalotErrors.UnauthorizedCaller();
+        }
         bytes32 symbolId = UtilsLibrary.getIdForToken(_srcChainSymbol, _srcChainId);
         if (
             // We can't remove the native that was added from current chainId,
@@ -169,7 +150,9 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
             tokenListById.contains(symbolId) &&
             !(_subnetSymbol == portfolio.getNative() && _srcChainId == portfolio.getChainId())
         ) {
-            require(inventoryManager.remove(_subnetSymbol, symbolId), "PB-INVZ-01");
+            if (!inventoryManager.remove(_subnetSymbol, symbolId)) {
+                revert PortfolioBridgeErrors.NonZeroInventory();
+            }
             delete (tokenDetailsMapById[symbolId]);
             delete (tokenInfoMapBySymbolChainId[_subnetSymbol][_srcChainId]);
             tokenListById.remove(symbolId);
@@ -178,20 +161,20 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Sets the dexalot L1 decimals for the given token
-     * @dev     Only callable by admin, removable in future releases
-     * @param   _symbolId  Symbol id of the token
-     * @param   _l1Decimals  Decimals of the token in the Dexalot L1
+     * @notice  Updates the Dexalot L1 (subnet) decimals for a registered `symbolId`.
+     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
+     * @param   _symbolId    Chain-tagged symbol identifier (`symbol + srcChainId`).
+     * @param   _l1Decimals  New Dexalot L1 decimals value.
      */
     function setL1Decimals(bytes32 _symbolId, uint8 _l1Decimals) external onlyRole(DEFAULT_ADMIN_ROLE) {
         tokenDetailsMapById[_symbolId].l1Decimals = _l1Decimals;
     }
 
     /**
-     * @notice  private function that handles the addition of native token
-     * @dev     gets the native token details from portfolio
+     * @notice  Registers the Dexalot L1 native gas token in `PortfolioBridgeSub` during `setPortfolio`.
+     * @dev     Fetches native token metadata from `PortfolioSub` and invokes `this.addToken` with 0 bridge fee.
      */
-    function addNativeToken() internal override {
+    function _addNativeToken() internal override {
         IPortfolio.TokenDetails memory t = portfolio.getTokenDetails(portfolio.getNative());
         this.addToken(
             t.symbol,
@@ -206,35 +189,35 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Returns the target symbol & symbolId given the destination chainId
-     * @dev     PortfolioBridgeSub uses its internal token list & the defaultTargetChain to resolve the mapping
-     * When sending from Mainnet to Dexalot L1(subnet) we send out the symbol of the sourceChain. BTC.b => BTC.b
-     * When sending messages back to mainnet we use this function to resolve the symbol.
-     * BTC could be resolved to BTC.b for avalanche and WBTC for Arbitrum
-     * @param   _dstChainListOrgChainId destination chain id
-     * @param   _subnetSymbol  Dexalot L1(subnet) symbol of the token
-     * @return  dstSymbol  symbol of the target chain
-     * @return  dstSymbolId  symbolId of the target chain used for inventory management
+     * @notice  Resolves the host-chain destination symbol and `symbolId` for a Dexalot L1 symbol and target chain.
+     * @dev     Reverts with `TokenNotSupported` if `_subnetSymbol` is not mapped for `_dstChainListOrgChainId`.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _subnetSymbol            Dexalot L1 (subnet) symbol of the token.
+     * @return  dstSymbol                Token symbol expected by the destination host chain.
+     * @return  dstSymbolId              Chain-tagged `symbolId` used for inventory accounting.
      */
-
-    function getDestChainSymbol(
+    function _getDestChainSymbol(
         uint32 _dstChainListOrgChainId,
         bytes32 _subnetSymbol
     ) private view returns (bytes32 dstSymbol, bytes32 dstSymbolId) {
         dstSymbolId = tokenInfoMapBySymbolChainId[_subnetSymbol][_dstChainListOrgChainId].symbolId;
         dstSymbol = tokenDetailsMapById[dstSymbolId].sourceChainSymbol;
-        require(dstSymbol != bytes32(0), "PB-ETNS-01");
+        if (dstSymbol == bytes32(0)) {
+            revert DexalotErrors.TokenNotSupported();
+        }
     }
 
     /**
-     * @notice  Returns the valid bridge fees for all the host chain tokens of a given Dexalot L1(subnet) token
-     * @param   _bridge  Bridge provider to use
-     * @param   _symbol  Dexalot L1(subnet) symbol of the token
-     * @param   _quantity  quantity of the token to withdraw
-     * @param   _sender  Address of the sender
-     * @param   _options  Custom options for the withdrawal transaction
-     * @return  bridgeFees  Array of bridge fees for each corresponding chainId
-     * @return  chainIds  Array of chainIds for each corresponding bridgeFee
+     * @notice  Returns the withdrawal bridge fees across all supported host chains for a Dexalot L1 token.
+     * @dev     Entries for chains that do not support `_symbol` or `_bridge`, or whose `calculateWithdrawalFee`
+     *          reverts (e.g. insufficient inventory), are left as 0 in the returned arrays.
+     * @param   _bridge     Bridge provider to quote.
+     * @param   _symbol     Dexalot L1 (subnet) symbol of the token.
+     * @param   _quantity   Withdrawal amount in L1 decimals.
+     * @param   _sender     Address initiating the withdrawal.
+     * @param   _options    Bitmask of custom withdrawal options (`IPortfolio.Options`).
+     * @return  bridgeFees  Array of total bridge fees (denominated in `_symbol`) per chain index.
+     * @return  chainIds    Array of corresponding Chainlist.org chain IDs per chain index.
      */
     function getAllBridgeFees(
         BridgeProvider _bridge,
@@ -265,18 +248,20 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Sets the bridge fee for each token calculated offChain for the targetChainId
-     * @dev     Only admin can call this function
-     * @param   _dstChainListOrgChainId  destination chain id
-     * @param   _tokens  Array of Dexalot L1(subnet) Symbol
-     * @param   _bridgeFees  Array of  bridge fees
+     * @notice  Sets the base bridge fees for a batch of Dexalot L1 symbols targeting `_dstChainListOrgChainId`.
+     * @dev     Only callable by BRIDGE_ADMIN_ROLE. Reverts if array lengths differ.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _tokens                  Array of Dexalot L1 (subnet) token symbols.
+     * @param   _bridgeFees              Array of base bridge fees denominated in each token's L1 decimals.
      */
     function setBridgeFees(
         uint32 _dstChainListOrgChainId,
         bytes32[] calldata _tokens,
         uint240[] calldata _bridgeFees
     ) external override onlyRole(BRIDGE_ADMIN_ROLE) {
-        require(_tokens.length == _bridgeFees.length, "PB-LENM-01");
+        if (_tokens.length != _bridgeFees.length) {
+            revert DexalotErrors.ArrayLengthMismatch();
+        }
         for (uint256 i = 0; i < _tokens.length; ++i) {
             tokenInfoMapBySymbolChainId[_tokens[i]][_dstChainListOrgChainId].bridgeFee = _bridgeFees[i];
         }
@@ -284,41 +269,37 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Returns the Dexalot L1(subnet) symbol & symbolId given the chainListOrgChainId & source chain symbol
-     * @dev     Mainnet receives the messages in the same format that it sent out, by its ERC20 symbol
-     * Dexalot L1(subnet) has its own standardized list of symbols i.e. BTC.b in the mainnet may be mapped to BTC
-     * in the Dexalot L1(subnet). \
-     * The Dexalot L1(subnet) knows which chain the message is coming from and will tag the chainId to the sourceSymbol
-     * to keep track of the inventory coming from different mainnets.
-     * @param   _chainListOrgChainId source/Destination chain id
-     * @param   _symbol source symbol
-     * @return  subnetSymbol subnetSymbol
-     * @return  symbolId symbolId of the source/destination Chain, symbol + chainId
+     * @notice  Resolves the Dexalot L1 (subnet) symbol and `symbolId` from a source chain ID and host symbol.
+     * @dev     Reverts with `TokenNotSupported` if the resulting `symbolId` is not registered.
+     * @param   _chainListOrgChainId  Source Chainlist.org chain ID.
+     * @param   _symbol               Token symbol from the source host chain.
+     * @return  subnetSymbol          Standardized Dexalot L1 (subnet) symbol.
+     * @return  symbolId              Chain-tagged `symbolId` (`_symbol + _chainListOrgChainId`).
      */
-    function getSymbolMappings(
+    function _getSymbolMappings(
         uint32 _chainListOrgChainId,
         bytes32 _symbol
     ) private view returns (bytes32 subnetSymbol, bytes32 symbolId) {
         symbolId = UtilsLibrary.getIdForToken(_symbol, _chainListOrgChainId);
         subnetSymbol = tokenDetailsMapById[symbolId].symbol;
-        require(subnetSymbol != bytes32(0), "PB-ETNS-01");
+        if (subnetSymbol == bytes32(0)) {
+            revert DexalotErrors.TokenNotSupported();
+        }
     }
 
     /**
-     * @notice  Returns the token details.
-     * @dev     Will always return here as actionMode.OFF as auctionMode is controlled in PortfolioSub.
-     * Dexalot L1(subnet) does not have any ERC20s, hence the tokenAddress is token's mainnet address.
-     * See the TokenDetails struct in IPortfolio for the full type information of the return variable.
-     * @param   _symbolId  SymbolId of the token.
-     * @return  TokenDetails decimals (Identical to mainnet), tokenAddress (Token address at the mainnet)
+     * @notice  Returns the stored `IPortfolio.TokenDetails` metadata for a given `_symbolId`.
+     * @dev     `tokenAddress` reflects the token's address on its host chain (or address(0) for native tokens).
+     * @param   _symbolId     Chain-tagged symbol identifier (`symbol + srcChainId`).
+     * @return  TokenDetails  Token metadata struct stored in `tokenDetailsMapById`.
      */
     function getTokenDetails(bytes32 _symbolId) external view returns (IPortfolio.TokenDetails memory) {
         return tokenDetailsMapById[_symbolId];
     }
 
     /**
-     * @notice  List of the tokens in the PortfolioBridgeSub
-     * @return  bytes32[]  Array of symbols of the tokens
+     * @notice  Returns all registered `symbolId` entries in `PortfolioBridgeSub`.
+     * @return  bytes32[]  Array of registered `symbolId` values.
      */
     function getTokenList() external view override returns (bytes32[] memory) {
         bytes32[] memory tokens = new bytes32[](tokenListById.length());
@@ -329,11 +310,14 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Sends XFER message to the destination chain
-     * @dev     This is a wrapper to check volume and threshold while withdrawing
-     * @param   _dstChainListOrgChainId   destination ChainListOrg chain id
-     * @param   _bridge  Bridge type to send over
-     * @param   _xfer  XFER message to send
+     * @notice  Validates rate/volume limits and dispatches an outbound withdrawal XFER message from Dexalot L1.
+     * @dev     Only callable by BRIDGE_USER_ROLE when not paused. Rejects `CCTRADE` messages, updates rolling
+     *          volume via `delayedTransfers.updateVolume`, and queues the transfer in `DelayedTransfers` if
+     *          single-transaction thresholds are exceeded; otherwise dispatches immediately.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _bridge                  Bridge provider to send through.
+     * @param   _xfer                    XFER withdrawal struct to send.
+     * @param   _userFeePayer            Address of the user initiating the withdrawal (used for inventory tracking).
      */
     function sendXChainMessage(
         uint32 _dstChainListOrgChainId,
@@ -342,23 +326,25 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
         address _userFeePayer
     ) external payable virtual override nonReentrant whenNotPaused onlyRole(BRIDGE_USER_ROLE) {
         // Cross chain transfers are not supported in the Dexalot L1(subnet) currently
-        require(_xfer.transaction != IPortfolio.Tx.CCTRADE, "PB-CCTR-01");
+        if (_xfer.transaction == IPortfolio.Tx.CCTRADE) {
+            revert PortfolioBridgeErrors.CrossChainTradeNotSupported();
+        }
         // Volume threshold check for multiple small transfers within a given amount of time
         // Used only for withdrawals from the Dexalot L1(subnet).
         // Reverts if breached. Does not add to delayTranfer.
         delayedTransfers.updateVolume(_xfer.symbol, _xfer.quantity);
 
-        //Check individual thresholds again for withdrawals. And set them in delayed transfer if necessary.
+        // Check individual thresholds again for withdrawals. And set them in delayed transfer if necessary.
         if (delayedTransfers.checkThresholds(_xfer, _dstChainListOrgChainId)) {
-            sendXChainMessageInternal(_dstChainListOrgChainId, _bridge, _xfer, _userFeePayer);
+            _sendXChainMessage(_dstChainListOrgChainId, _bridge, _xfer, _userFeePayer);
         }
     }
 
     /**
-     * @notice Sets the gas cost multiplier for a given option
-     * @dev Only admin can call this function
-     * @param _option Option to set the gas cost for
-     * @param _gasMultiplier Gas cost multiplier
+     * @notice  Sets the bridge fee surcharge multiplier (in bps of `TENK`) for a withdrawal option flag.
+     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
+     * @param   _option         Option enum value (`IPortfolio.Options`).
+     * @param   _gasMultiplier  Surcharge multiplier in basis points (`TENK` = 100%).
      */
     function setOptionGasCost(
         IPortfolio.Options _option,
@@ -369,13 +355,14 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Actual internal function that implements the message sending.
-     * @param   _dstChainListOrgChainId the destination chain identifier
-     * @param   _bridge  Bridge to send message to
-     * @param   _xfer XFER message to send
-     * @param   _userFeePayer  Address of the user who pays the bridge fee, zero address for PortfolioBridge
+     * @notice  Translates the Dexalot L1 symbol to the destination host symbol, sends the message via `super._sendXChainMessage`,
+     *          and updates per-chain inventory accounting.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _bridge                  Bridge provider to send through.
+     * @param   _xfer                    XFER message struct (with `symbol` initially set to the subnet symbol).
+     * @param   _userFeePayer            User address associated with the transfer, or address(0) for delayed execution.
      */
-    function sendXChainMessageInternal(
+    function _sendXChainMessage(
         uint32 _dstChainListOrgChainId,
         BridgeProvider _bridge,
         IPortfolio.XFER memory _xfer,
@@ -383,22 +370,22 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     ) internal virtual override {
         bytes32 subnetSymbol = _xfer.symbol;
         bytes32 destSymbolId;
-        //_xfer.symbol is overridden with the symbol the destination expects in the below method
-        (_xfer.symbol, destSymbolId) = getDestChainSymbol(_dstChainListOrgChainId, _xfer.symbol);
-        super.sendXChainMessageInternal(_dstChainListOrgChainId, _bridge, _xfer, _userFeePayer);
-        // overrite the _xfer.symbol with symbolId for proper inventory calculations
+        // _xfer.symbol is overridden with the symbol the destination expects in the below method
+        (_xfer.symbol, destSymbolId) = _getDestChainSymbol(_dstChainListOrgChainId, _xfer.symbol);
+        super._sendXChainMessage(_dstChainListOrgChainId, _bridge, _xfer, _userFeePayer);
+        // overwrite the _xfer.symbol with symbolId for proper inventory calculations
         _xfer.symbol = destSymbolId;
         // _userFeePayer = dexalot l1 from address for withdrawals
-        updateInventoryBySource(subnetSymbol, _xfer, _userFeePayer);
+        _updateInventoryBySource(subnetSymbol, _xfer, _userFeePayer);
     }
 
     /**
-     * @notice  Update the inventory by each chain only in the Dexalot L1(subnet).
-     * @dev     Inventory available per host chain. i.e. USDC may exist in both Avalanche and Arbitrum
-     * @param  _subnetSymbol Dexalot L1(subnet) Symbol
-     * @param  _xfer  Transfer Message
+     * @notice  Increments or decrements multi-chain inventory in `InventoryManager` for deposits and withdrawals.
+     * @param   _subnetSymbol  Dexalot L1 (subnet) symbol of the token.
+     * @param   _xfer          XFER struct whose `symbol` field holds the chain-tagged `symbolId`.
+     * @param   _from          Trader/sender address passed to `InventoryManager`.
      */
-    function updateInventoryBySource(bytes32 _subnetSymbol, IPortfolio.XFER memory _xfer, address _from) private {
+    function _updateInventoryBySource(bytes32 _subnetSymbol, IPortfolio.XFER memory _xfer, address _from) private {
         XferShort memory xferShort = XferShort(_subnetSymbol, _xfer.symbol, _xfer.quantity, _from);
         if (_xfer.transaction == IPortfolio.Tx.WITHDRAW) {
             inventoryManager.decrement(xferShort);
@@ -410,86 +397,89 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Processes message received from source chain via bridge in the Dexalot L1(subnet).
-     * @dev     if bridge is disabled or PAUSED and there are messages in flight, we still need to
-                process them when received at the destination.
-                Resolves the subnetSymbol and updates the inventory
-     * @param   _bridge  Bridge to receive message from
-     * @param   _srcChainListOrgChainId  Source chain ID
-     * @param   _payload  Payload received
+     * @notice  Processes an inbound cross-chain deposit message delivered by an authorized bridge provider on Dexalot L1.
+     * @dev     Only callable by BRIDGE_PROVIDER_ROLE. Maps the host symbol to `(subnetSymbol, symbolId)`, increments
+     *          inventory for the source chain, and forwards the normalized `XFER` to `PortfolioSub`.
+     * @param   _bridge                  Bridge provider delivering the message.
+     * @param   _srcChainListOrgChainId  Source Chainlist.org chain ID.
+     * @param   _payload                 Raw byte-packed payload from the bridge.
      */
     function processPayload(
         BridgeProvider _bridge,
         uint32 _srcChainListOrgChainId,
         bytes calldata _payload
     ) external override onlyRole(BRIDGE_PROVIDER_ROLE) {
-        (IPortfolio.XFER memory xfer, ) = processPayloadShared(_bridge, _srcChainListOrgChainId, _payload);
+        (IPortfolio.XFER memory xfer, ) = _processPayloadShared(_bridge, _srcChainListOrgChainId, _payload);
         bytes32 subnetSymbol;
         // overwrite the xfer.symbol with the sourceSymbol + chainId
-        (subnetSymbol, xfer.symbol) = getSymbolMappings(_srcChainListOrgChainId, xfer.symbol);
+        (subnetSymbol, xfer.symbol) = _getSymbolMappings(_srcChainListOrgChainId, xfer.symbol);
         // Update the totals by symbolId for multichain inventory management.
         // Add xfer.quantity to the totals by SymbolId. It will be used to see how much the user
         // can withdraw from the target chain.
         // xfer.trader = dexalot l1 to address for deposits
-        updateInventoryBySource(subnetSymbol, xfer, UtilsLibrary.bytes32ToAddress(xfer.trader));
-        //After the inventory is updated, process the XFer with the Dexalot L1(subnet) symbol that Portfolio needs
+        _updateInventoryBySource(subnetSymbol, xfer, UtilsLibrary.bytes32ToAddress(xfer.trader));
+        // After the inventory is updated, process the XFer with the Dexalot L1(subnet) symbol that Portfolio needs
         xfer.symbol = subnetSymbol;
 
         portfolio.processXFerPayload(xfer);
     }
 
     /**
-     * @notice  Set DelayedTransfers address
-     * @dev     Only admin can set DelayedTransfers address.
-     * @param   _delayedTransfers  DelayedTransfers address
+     * @notice  Sets the `DelayedTransfers` contract address.
+     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
+     * @param   _delayedTransfers  Address of the `IDelayedTransfers` contract.
      */
     function setDelayedTransfer(address _delayedTransfers) external onlyRole(DEFAULT_ADMIN_ROLE) {
         delayedTransfers = IDelayedTransfers(_delayedTransfers);
     }
 
     /**
-     * @notice  Executes delayed transfer if the delay period has passed
-     * @dev     Only admin can call this function
-     * @param   _id  Transfer ID
+     * @notice  Executes a matured delayed withdrawal after its delay period has elapsed.
+     * @dev     Only callable by BRIDGE_ADMIN_ROLE. Sends the queued transfer over `defaultBridgeProvider`.
+     * @param   _id  Unique transfer identifier in `DelayedTransfers`.
      */
     function executeDelayedTransfer(bytes32 _id) external override nonReentrant onlyRole(BRIDGE_ADMIN_ROLE) {
         (IPortfolio.XFER memory xfer, uint32 dstChainListOrgChainId) = delayedTransfers.executeDelayedTransfer(_id);
-        sendXChainMessageInternal(dstChainListOrgChainId, defaultBridgeProvider, xfer, address(0));
+        _sendXChainMessage(dstChainListOrgChainId, defaultBridgeProvider, xfer, address(0));
     }
 
     /**
-     * @notice  Set InventoryManager address
-     * @dev     Only admin can set InventoryManager address.
-     * @param   _inventoryManager  InventoryManager address
+     * @notice  Sets the `InventoryManager` contract address.
+     * @dev     Only callable by DEFAULT_ADMIN_ROLE.
+     * @param   _inventoryManager  Address of the `IInventoryManager` contract.
      */
     function setInventoryManager(address _inventoryManager) external onlyRole(DEFAULT_ADMIN_ROLE) {
         inventoryManager = IInventoryManager(_inventoryManager);
     }
 
     /**
-     * @notice  Set the bridge fee multiplier for a given bridge
-     * @dev     Only admin can set the bridge fee multiplier
-     * @param   _bridge  Bridge provider to use
-     * @param   _multiplier  multiplier to set
+     * @notice  Sets the bridge fee discount multiplier (in bps of `TENK`) for a bridge provider.
+     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Reverts if `_multiplier > TENK`. A value of 0 defaults to `TENK` (100%).
+     * @param   _bridge      Bridge provider enum value.
+     * @param   _multiplier  Fee multiplier in basis points (`0` or `TENK` = full base fee).
      */
     function setBridgeFeeMultipler(BridgeProvider _bridge, uint256 _multiplier) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(_multiplier <= TENK, "PB-MPGT-01");
+        if (_multiplier > TENK) {
+            revert PortfolioErrors.InvalidMultiplier();
+        }
         bridgeFeeMultipler[_bridge] = _multiplier;
     }
 
     /**
-     * @notice  Set the max bridge fee cap for a given token
-     * @dev     Only admin can set the max bridge fee cap
-     * @param   _dstChainListOrgChainId  destination chain id
-     * @param   _tokens  array of Dexalot L1(subnet) symbols
-     * @param   _maxBridgeFeeCaps  array of max bridge fee caps to set
+     * @notice  Sets the maximum bridge fee cap multiplier (in multiples of base `bridgeFee`) per token and destination.
+     * @dev     Only callable by DEFAULT_ADMIN_ROLE. Reverts if array lengths differ.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _tokens                  Array of Dexalot L1 (subnet) token symbols.
+     * @param   _maxBridgeFeeCaps        Array of maximum cap multipliers applied to each token's base `bridgeFee`.
      */
     function setMaxBridgeFeeCaps(
         uint32 _dstChainListOrgChainId,
         bytes32[] calldata _tokens,
         uint16[] calldata _maxBridgeFeeCaps
     ) external onlyRole(DEFAULT_ADMIN_ROLE) {
-        require(_tokens.length == _maxBridgeFeeCaps.length, "PB-LENM-01");
+        if (_tokens.length != _maxBridgeFeeCaps.length) {
+            revert DexalotErrors.ArrayLengthMismatch();
+        }
         for (uint256 i = 0; i < _tokens.length; ++i) {
             tokenInfoMapBySymbolChainId[_tokens[i]][_dstChainListOrgChainId].maxBridgeFeeCap = _maxBridgeFeeCaps[i];
         }
@@ -497,12 +487,13 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Truncate the quantity to the token's mainnet decimals
-     * @param   _dstChainListOrgChainId  destination chain id
-     * @param   _subnetSymbol  Dexalot L1(subnet) symbol of the token
-     * @param   _quantity  quantity of the token to withdraw
-     * @param   _bridgeFee  bridge fee for the destination
-     * @return  truncated quantity
+     * @notice  Truncates the net withdrawal amount (excluding `_bridgeFee`) to the destination host chain's decimals.
+     * @dev     Returns 0 if `_bridgeFee > _quantity`.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _subnetSymbol            Dexalot L1 (subnet) symbol of the token.
+     * @param   _quantity                Gross withdrawal quantity in L1 decimals.
+     * @param   _bridgeFee               Bridge fee to preserve untrimmed in L1 decimals.
+     * @return  uint256                  Truncated gross quantity (`truncatedNet + _bridgeFee`).
      */
     function truncateQuantity(
         uint32 _dstChainListOrgChainId,
@@ -523,19 +514,15 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Returns the minimum bridgeFee calculated offChain for the targetChainId, in addition to the
-     * inventoryManager calculated withdrawal fee
-     * @dev     This is in terms of token transferred. LZ charges us using based on the payload size and gas px at
-     * destination. Our offchain app monitors the gas at the destination and sets the gas using LZ based estimation
-     * and the Token/ALOT parity at that point. The inventoryManager calculates the withdrawal fee based on the
-     * quantity of the token to be withdrawn, current inventory in the receiving chain and other chains.
-     * @param   _bridge  Bridge provider to use
-     * @param   _dstChainListOrgChainId  destination chain id
-     * @param   _symbol  Dexalot L1(subnet) symbol of the token
-     * @param   _quantity  quantity of the token to withdraw
-     * @param   _sender  Address of the sender
-     * @param   _options  Custom options for the withdrawal transaction
-     * @return  bridgeFee  bridge fee for the destination
+     * @notice  Calculates the total withdrawal bridge fee (base gas fee + inventory fee + option surcharges, capped at `maxBridgeFee`).
+     * @dev     Denominated in the withdrawn token's L1 decimals. Returns 0 for bridges other than LZ and ICM.
+     * @param   _bridge                  Bridge provider to quote.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _symbol                  Dexalot L1 (subnet) symbol of the token.
+     * @param   _quantity                Withdrawal quantity in L1 decimals.
+     * @param   _sender                  Address initiating the withdrawal.
+     * @param   _options                 Bitmask of custom withdrawal options (`IPortfolio.Options`).
+     * @return  bridgeFee                Total withdrawal bridge fee in `_symbol`.
      */
     function getBridgeFee(
         BridgeProvider _bridge,
@@ -550,11 +537,15 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
     }
 
     /**
-     * @notice  Calculate the bridge fee for a given bridge
-     * @param   _withdrawal  withdrawal struct
-     * @param   _bridge  Bridge provider to use
-     * @param   _dstChainListOrgChainId  destination chain id
-     * @return  bridgeFee  bridge fee for the destination
+     * @notice  Internal helper that computes the total withdrawal bridge fee for a given bridge, destination, and options.
+     * @dev     Combines discounted base bridge fee, `InventoryManager` fee (computed if `_inventoryFee == 0`),
+     *          and per-bit option surcharges, clamped to `tokenInfo.bridgeFee * tokenInfo.maxBridgeFeeCap`.
+     * @param   _withdrawal              `XferShort` withdrawal details struct.
+     * @param   _bridge                  Bridge provider to quote.
+     * @param   _dstChainListOrgChainId  Destination Chainlist.org chain ID.
+     * @param   _inventoryFee            Precomputed inventory fee, or 0 to query `inventoryManager.calculateWithdrawalFee`.
+     * @param   _options                 Bitmask of custom withdrawal options (`IPortfolio.Options`).
+     * @return  uint256                  Total calculated withdrawal bridge fee.
      */
     function _calcBridgeFee(
         XferShort memory _withdrawal,
@@ -573,7 +564,9 @@ contract PortfolioBridgeSub is PortfolioBridgeMain, IPortfolioBridgeSub {
         TokenDestinationInfo memory tokenInfo = tokenInfoMapBySymbolChainId[_withdrawal.symbol][
             _dstChainListOrgChainId
         ];
-        require(tokenInfo.symbolId != bytes32(0), "PB-ETNS-01");
+        if (tokenInfo.symbolId == bytes32(0)) {
+            revert DexalotErrors.TokenNotSupported();
+        }
         if (_withdrawal.symbolId != tokenInfo.symbolId) {
             _withdrawal.symbolId = tokenInfo.symbolId;
         }

@@ -29,7 +29,7 @@ describe("TokenVestingCloneable [ @skip-on-coverage ]", function () {
     let TokenVestingCloneable: TokenVestingCloneable__factory;
     let tokenVesting: TokenVestingCloneable;
 
-    let portfolio: PortfolioMain
+    let portfolioMain: PortfolioMain
 
     let owner: SignerWithAddress;
     let investor1: SignerWithAddress;
@@ -61,10 +61,8 @@ describe("TokenVestingCloneable [ @skip-on-coverage ]", function () {
         [owner, investor1] = await ethers.getSigners();
 
         testToken = await f.deployDexalotToken();
-
-        const { portfolioMainnet: portfolioM } = await f.deployCompletePortfolio();
-
-        portfolio = portfolioM;
+        const portfolioContracts = await f.deployCompleteAvaxPortfolio();
+        portfolioMain = portfolioContracts.portfolioMain;
 
         factory = await f.deployTokenVestingCloneFactory();
 
@@ -116,7 +114,7 @@ describe("TokenVestingCloneable [ @skip-on-coverage ]", function () {
 
 
             await factory.createTokenVesting(beneficiary, start, cliff, duration, startPortfolioDeposits,
-                revocable, percentage, period, portfolio.address, owner.address);
+                revocable, percentage, period, portfolioMain.address, owner.address);
             const count = await factory.count();
             tokenVesting = TokenVestingCloneable.attach(await factory.getClone(count.sub(1)))
 
@@ -127,9 +125,10 @@ describe("TokenVestingCloneable [ @skip-on-coverage ]", function () {
             expect(vestingBalance).to.equal(amount);
 
             //await f.addTokenToPortfolioMain(portfolio, testToken as MockToken, 0.5, false, 0);
-            await portfolio.addToken(dt, testToken.address, srcChainListOrgId, await testToken.decimals(), await testToken.decimals(), 0,
-            Utils.parseUnits('0.5', await testToken.decimals()), false);
-             await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
+            await portfolioMain.addToken(dt, testToken.address, await testToken.decimals(), await testToken.decimals(), 0,
+                Utils.parseUnits('0.5', await testToken.decimals()));
+            await portfolioMain.grantRole(await portfolioMain.ON_BEHALF_ROLE(), tokenVesting.address);
+
 
             // R:0, VA:0, VP:0 |  BEFORE START OF EPOCH 1:
             // fast forward to portfolioDepositsStartDate

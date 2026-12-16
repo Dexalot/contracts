@@ -76,7 +76,7 @@ describe("PortfolioSubHelper", () => {
     it("Should set min Taker rate correctly", async function () {
         // fail for non owner
         await expect(portfolioSubHelper.connect(trader1).setMinTakerRate(10))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         await expect(portfolioSubHelper.setMinTakerRate(0))
             .to.be.revertedWith("P-MTNZ-01");
@@ -91,7 +91,7 @@ describe("PortfolioSubHelper", () => {
     it("Should add & remove admin accounts for rates correctly", async () => {
         // fail for non owner
         await expect(portfolioSubHelper.connect(trader1).addAdminAccountForRates(trader1.address, "trader1"))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         expect(await portfolioSubHelper.adminAccountsForRates(trader1.address)).to.be.false;
 
@@ -115,7 +115,7 @@ describe("PortfolioSubHelper", () => {
 
         // fail for non owner
         await expect(portfolioSubHelper.connect(trader1).removeAdminAccountForRates(trader1.address))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         await expect(portfolioSubHelper.removeAdminAccountForRates(trader1.address))
             .to.emit(portfolioSubHelper, "RateChanged")
@@ -137,7 +137,7 @@ describe("PortfolioSubHelper", () => {
 
         // fail for account without DEFAULT_ADMIN
         await expect(portfolioSubHelper.connect(trader1).addToRateOverrides(trader1.address, "trader1", tradePairIds, makerRates, takerRates))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
         expect(await portfolioSubHelper.organizations(trader1.address)).to.be.equal("");
 
         await expect(portfolioSubHelper.addToRateOverrides(ethers.constants.AddressZero, "trader1", tradePairIds, makerRates, takerRates)).to.be.revertedWith("P-ZADDR-01");
@@ -166,7 +166,7 @@ describe("PortfolioSubHelper", () => {
             .withArgs("RATE_OVERRIDE", "ADD", trader1.address, AVAX, makerRates[0], takerRates[0]);
 
         //Fail for non owner
-        await expect(portfolioSubHelper.connect(trader1).removeTradePairsFromRateOverrides(trader1.address, tradePairIds)).to.be.revertedWith("AccessControl");
+        await expect(portfolioSubHelper.connect(trader1).removeTradePairsFromRateOverrides(trader1.address, tradePairIds)).to.be.revertedWith(/AccessControl:/);
         // No changes
         expect(await portfolioSubHelper.organizations(trader1.address)).to.be.equal("trader1");
         let rates = await portfolioSubHelper.getRates(trader1.address, trader1.address, AVAX, defaultMaker, defaultTaker);
@@ -260,7 +260,7 @@ describe("PortfolioSubHelper", () => {
 
         // fail for account without DEFAULT_ADMIN
         await expect(portfolioSubHelper.connect(trader1).addVolumeBasedRebates(traders,  makerRebates, takerRebates))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         await expect(portfolioSubHelper.addVolumeBasedRebates([ethers.constants.AddressZero],  makerRebates, takerRebates))
             .to.be.revertedWith("P-LENM-01");
@@ -326,7 +326,7 @@ describe("PortfolioSubHelper", () => {
 
         // fail for non admin
         await expect(portfolioSubHelper.connect(trader1).setTakerFeeCap(AVAX, trader1.address, TENK))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
         await expect(portfolioSubHelper.setTakerFeeCap(AVAX, ethers.constants.AddressZero, TENK))
             .to.be.revertedWith("P-ZADDR-01");
         await expect(portfolioSubHelper.setTakerFeeCap(AVAX, trader1.address, TENK + 1))

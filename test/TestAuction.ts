@@ -123,8 +123,8 @@ before(async () => {
   trader1 = wallets[2];
   trader1Account  = accounts[2];
 
-  const portfolioContracts = await f.deployCompletePortfolio(true);
-  portfolioMain = portfolioContracts.portfolioMainnet;
+  const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
+  portfolioMain = portfolioContracts.portfolioMain;
   portfolioSub = portfolioContracts.portfolioSub;
 
 
@@ -314,17 +314,20 @@ before(async () => {
   }
 
 
-  buyOrderClient= JSON.parse(JSON.stringify(buyOrder)) ; // deep copy
-  buyOrderClient.traderaddress = trader1Account
-  buyOrderClient.price = Utils.parseUnits('1.1', pair.quoteDecimals)
-  buyOrderClient.clientOrderId = await Utils.getClientOrderId(ethers.provider, trader1Account)
+    buyOrderClient = {
+          ...buyOrder,
+          traderaddress: trader1Account,
+          price: Utils.parseUnits('1.1', pair.quoteDecimals),
+          clientOrderId: await Utils.getClientOrderId(ethers.provider, trader1Account),
+      };
 
-
-  sellOrderClient=  JSON.parse(JSON.stringify(sellOrder)) ; // deep copy
-  sellOrderClient.traderaddress = trader1Account
-  sellOrderClient.quantity = Utils.parseUnits('100', pair.baseDecimals)
-  sellOrderClient.price= Utils.parseUnits('0.9', pair.quoteDecimals)
-  sellOrderClient.clientOrderId = await Utils.getClientOrderId(ethers.provider, trader1Account)
+      sellOrderClient = {
+          ...sellOrder,
+          traderaddress: trader1Account,
+          quantity: Utils.parseUnits('100', pair.baseDecimals),
+          price: Utils.parseUnits('0.9', pair.quoteDecimals),
+          clientOrderId: await Utils.getClientOrderId(ethers.provider, trader1Account),
+      };
 
 
 });
@@ -343,9 +346,9 @@ it("Should set up auction properly", async () => {
   expect(await exchange.isAuctionAdmin(auctionAdminWallet.address) ).to.equal(true);
   expect(await exchange.hasRole(await exchange.AUCTION_ADMIN_ROLE(), auctionAdminWallet.address) ).to.equal(true);
 
-  await expect(tradePairs.connect(trader1).setAuctionMode(tp, 2)).to.be.revertedWith("AccessControl:");
-  await expect(exchange.connect(trader1).setAuctionMode(tp, 2)).to.be.revertedWith("AccessControl:");
-  await expect(exchange.connect(trader1).setAuctionVaultAdress(tp, auctionAdminWallet.address)).to.be.revertedWith("AccessControl:");
+  await expect(tradePairs.connect(trader1).setAuctionMode(tp, 2)).to.be.revertedWith(/AccessControl:/);
+  await expect(exchange.connect(trader1).setAuctionMode(tp, 2)).to.be.revertedWith(/AccessControl:/);
+  await expect(exchange.connect(trader1).setAuctionVaultAdress(tp, auctionAdminWallet.address)).to.be.revertedWith(/AccessControl:/);
 
   //Revert for any values above 2
   for (let i = 3; i < 6; i++) {
@@ -371,7 +374,8 @@ it("Should not allow the auction token withdrawal when mode = 1 (LIVETRADING)", 
   await exchange.connect(auctionAdminWallet).setAuctionMode(tp, 1)
 
   for (let i=0; i<3; i++) {
-    await expect(withdrawToken(wallets[i], 100, Utils.fromUtf8(pair.baseSymbol), pair.baseDecimals)).to.be.revertedWith("P-AUCT-01");
+    await expect(withdrawToken(wallets[i], 100, Utils.fromUtf8(pair.baseSymbol), pair.baseDecimals))
+      .to.be.revertedWithCustomError(portfolioSub, "AuctionNotFinalized");
   }
 });
 
@@ -381,7 +385,8 @@ it("Should not allow the auction token withdrawal when mode = 2 (OPEN)", async (
   const tradePairData = await tradePairs.getTradePair(tp);
   expect(tradePairData.auctionMode).to.equal(2);
   for (let i=0; i<3; i++) {  // 2 sells at 0.01
-    await expect(withdrawToken(wallets[i], 100, Utils.fromUtf8(pair.baseSymbol), pair.baseDecimals)).to.be.revertedWith("P-AUCT-01");
+    await expect(withdrawToken(wallets[i], 100, Utils.fromUtf8(pair.baseSymbol), pair.baseDecimals))
+      .to.be.revertedWithCustomError(portfolioSub, "AuctionNotFinalized");
   }
 });
 
@@ -393,12 +398,15 @@ it("Should not allow the auction token transfer when mode != 0 ", async () => {
   expect(tradePairData.auctionMode).to.equal(1);
   expect((await portfolioSub.getTokenDetails(tradePairData.baseSymbol)).auctionMode).to.equal(1);
 
-  await expect(portfolioSub.transferToken(deploymentWallet.address, Utils.fromUtf8(pair.baseSymbol), 100) ).to.be.revertedWith("P-DOTS-01");
-  await expect(portfolioSub.connect(deploymentWallet).transferToken(accounts[1], Utils.fromUtf8(pair.baseSymbol), 10) ).to.be.revertedWith("P-AUCT-01");
+  await expect(portfolioSub.transferToken(deploymentWallet.address, Utils.fromUtf8(pair.baseSymbol), 100))
+    .to.be.revertedWithCustomError(portfolioSub, "SameOriginAndDestination");
+  await expect(portfolioSub.connect(deploymentWallet).transferToken(accounts[1], Utils.fromUtf8(pair.baseSymbol), 10))
+    .to.be.revertedWithCustomError(portfolioSub, "AuctionNotFinalized");
 
   await exchange.connect(auctionAdminWallet).setAuctionMode(tp, 2);
   expect((await portfolioSub.getTokenDetails(tradePairData.baseSymbol)).auctionMode).to.equal(2);
-  await expect(portfolioSub.connect(wallets[1]).transferToken(accounts[2], Utils.fromUtf8(pair.baseSymbol), 10) ).to.be.revertedWith("P-AUCT-01");
+  await expect(portfolioSub.connect(wallets[1]).transferToken(accounts[2], Utils.fromUtf8(pair.baseSymbol), 10))
+    .to.be.revertedWithCustomError(portfolioSub, "AuctionNotFinalized");
 
 });
 

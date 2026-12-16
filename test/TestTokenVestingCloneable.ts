@@ -66,7 +66,7 @@ describe("TokenVestingCloneable", function () {
         testToken = await f.deployMockToken("DEG", token_decimals);
         testTokenBytes32 = Utils.fromUtf8("DEG")
         await testToken.mint(owner.address, Utils.toWei('100000000'));
-        const { portfolioMainnet: portfolioM, portfolioSub: portfolioS } = await f.deployCompletePortfolio();
+        const { portfolioMain: portfolioM, portfolioSub: portfolioS } = await f.deployCompleteAvaxPortfolio();
 
         portfolio = portfolioM;
         portfolioSub = portfolioS;
@@ -230,7 +230,7 @@ describe("TokenVestingCloneable", function () {
             expect(vestingBalance).to.equal(amount);
 
             await f.addToken(portfolio, portfolioSub, testToken, 0.5, 0, false, 0);
-           await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
+            await portfolio.grantRole(await portfolio.ON_BEHALF_ROLE(), tokenVesting.address);
 
             // R:0, VA:0, VP:0 |  EPOCH 1: BEFORE ANYBODY CAN INTERACT WITH VESTING CONTRACT
             now = await f.latestTime()
@@ -403,7 +403,7 @@ describe("TokenVestingCloneable", function () {
                 .withArgs(owner.address, tokenVesting.address, amount);
 
             await f.addToken(portfolio, portfolioSub, testToken, 0.00000000000000001, 0, false, 0);
-            await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
+            await portfolio.grantRole(await portfolio.ON_BEHALF_ROLE(), tokenVesting.address);
 
             // some time before auction
             await ethers.provider.send("evm_increaseTime", [1000]);
@@ -429,16 +429,22 @@ describe("TokenVestingCloneable", function () {
                 .to.emit(testToken, "Transfer")
                 .withArgs(owner.address, tokenVesting.address, amount);
             await f.addToken(portfolio, portfolioSub, testToken, 0.00000000000000001, 0,false);
-            await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
 
             // some time during auction
             await ethers.provider.send("evm_increaseTime", [3000]);
             await ethers.provider.send("evm_mine", []);
             expect((await portfolio.getTokenDetails(Utils.fromUtf8("DEG"))).auctionMode).to.be.equal(0);
-            //expect(await portfolio.getMinDepositAmount(Utils.fromUtf8("DEG"))).to.be.equal(Utils.toWei('0.019'))
-            // release once
+
             await testToken.connect(investor1).approve(tokenVesting.address, Utils.toWei('1000'));
             await testToken.connect(investor1).approve(portfolio.address, Utils.toWei('1000'));
+
+            // Fails if ON_BEHALF_ROLE has not been granted to tokenVesting yet
+            await expect(tokenVesting.connect(investor1).releaseToPortfolio(testToken.address))
+                .to.be.revertedWithCustomError(portfolio, "UnauthorizedSender");
+
+            await portfolio.grantRole(await portfolio.ON_BEHALF_ROLE(), tokenVesting.address);
+
+            // release once
             await tokenVesting.connect(investor1).releaseToPortfolio(testToken.address);
 
             // now nothing to release from initial percentage
@@ -684,7 +690,7 @@ describe("TokenVestingCloneable", function () {
             await ethers.provider.send("evm_mine", []);
 
             // fail for non owner
-            await expect(tokenVesting.connect(other1).revoke(testToken.address)).to.be.revertedWith("Ownable:");
+            await expect(tokenVesting.connect(other1).revoke(testToken.address)).to.be.revertedWith(/Ownable:/);
 
             // succeed for owner
             await expect(tokenVesting.revoke(testToken.address))
@@ -799,7 +805,7 @@ describe("TokenVestingCloneable", function () {
 
             await f.addToken(portfolio, portfolioSub, testToken, 0.00000000000000001, 0, false, 0);
 
-            await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
+            await portfolio.grantRole(await portfolio.ON_BEHALF_ROLE(), tokenVesting.address);
 
             await testToken.connect(investor1).approve(tokenVesting.address, Utils.toWei('1000'));
             await testToken.connect(investor1).approve(portfolio.address, Utils.toWei('1000'));
@@ -840,7 +846,7 @@ describe("TokenVestingCloneable", function () {
             await testToken.transfer(tokenVesting.address, 1000);
             await f.addToken(portfolio, portfolioSub, testToken, 0.00000000000000001, 0, false, 0);
 
-            await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
+            await portfolio.grantRole(await portfolio.ON_BEHALF_ROLE(), tokenVesting.address);
 
             await ethers.provider.send("evm_increaseTime", [2000]);
             await ethers.provider.send("evm_mine", []);
@@ -935,7 +941,7 @@ describe("TokenVestingCloneable", function () {
             expect(vestingBalance).to.equal(amount);
 
             await f.addToken(portfolio, portfolioSub, testToken, 0.5, 0, false, 0);
-            await portfolio.addTrustedContract(tokenVesting.address, "Dexalot");
+            await portfolio.grantRole(await portfolio.ON_BEHALF_ROLE(), tokenVesting.address);
 
             // R:0, VA:0, VP:0 |  EPOCH 1: BEFORE ANYBODY CAN INTERACT WITH VESTING CONTRACT
             now = await f.latestTime()

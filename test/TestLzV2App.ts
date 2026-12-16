@@ -27,7 +27,7 @@ describe("LzV2App", () => {
     owner = accounts.owner;
     trader1 = accounts.trader1;
 
-    const portfolioContracts = await f.deployCompletePortfolio(true);
+    const portfolioContracts = await f.deployCompleteAvaxPortfolio(true);
     portfolioBridgeMain = portfolioContracts.portfolioBridgeMainnet;
     lzAppMain = portfolioContracts.lzAppMainnet;
     lzAppSub = portfolioContracts.lzAppSub;
@@ -42,7 +42,7 @@ describe("LzV2App", () => {
   });
 
   it("Should fail to set portfolio bridge address if not owner", async () => {
-    await expect(lzAppMain.connect(trader1).setPortfolioBridge(portfolioBridgeMain.address)).to.be.revertedWith('Ownable:');
+    await expect(lzAppMain.connect(trader1).setPortfolioBridge(portfolioBridgeMain.address)).to.be.revertedWith(/Ownable:/);
   })
 
   it("Should fail to set portfolio bridge address if 0 address", async () => {

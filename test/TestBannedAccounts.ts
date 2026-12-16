@@ -38,7 +38,7 @@ describe("Banned Accounts Storage", () => {
 
         // fail for account without BAN_ADMIN_ROLE
         await expect(bannedAccounts.connect(owner).banAccount(trader1.address, 1))  // BanReason.OFAC = 1
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
         expect(await bannedAccounts.isBanned(trader1.address)).to.be.false;
 
         // succeed for account with BAN_ADMIN_ROLE
@@ -53,7 +53,7 @@ describe("Banned Accounts Storage", () => {
 
         // fail for account without BAN_ADMIN_ROLE
         await expect(bannedAccounts.connect(owner).banAccounts([trader1.address, trader2.address], [1, 1]))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         // fail for account without BAN_ADMIN_ROLE
         await expect(bannedAccounts.connect(admin).banAccounts([trader1.address, trader2.address], [1]))
@@ -75,7 +75,7 @@ describe("Banned Accounts Storage", () => {
 
         // fail for account without BAN_ADMIN_ROLE
         await expect(bannedAccounts.connect(owner).unbanAccount(trader1.address))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
         expect(await bannedAccounts.isBanned(trader1.address)).to.be.true;
 
         // succeed for account with BAN_ADMIN_ROLE
@@ -97,7 +97,7 @@ describe("Banned Accounts Storage", () => {
 
         // fail for account without BAN_ADMIN_ROLE
         await expect(bannedAccounts.connect(owner).unbanAccounts([trader1.address, trader2.address]))
-            .to.be.revertedWith("AccessControl");
+            .to.be.revertedWith(/AccessControl:/);
 
         // succeed for account with BAN_ADMIN_ROLE
         await bannedAccounts.connect(admin).unbanAccounts([trader1.address, trader2.address])
@@ -121,7 +121,8 @@ describe("Banned Accounts Storage", () => {
 
         // fail with incorrect arguments
         await expect(bannedAccounts.connect(admin).banAccount(trader1.address, 4))
-            .to.be.revertedWith("Transaction reverted");
+            .to.be.reverted;
     })
 
 })
+

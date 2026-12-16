@@ -75,7 +75,8 @@ contract MockPortfolioLedger {
                 symbol: _symbol,
                 symbolId: _symbol,
                 sourceChainSymbol: _symbol,
-                isVirtual: true
+                isVirtual: true,
+                yieldStakeBps: 0
             });
     }
 
