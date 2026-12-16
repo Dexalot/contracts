@@ -20,6 +20,7 @@
     "@layerzerolabs/oft-evm": "3.2.1",
     "@layerzerolabs/oft-evm-upgradeable": "3.2.0",
     "@layerzerolabs/toolbox-hardhat": "0.6.12",
+    "@nomicfoundation/hardhat-chai-matchers": "^1.0.6",
     "@nomicfoundation/hardhat-foundry": "1.1.2",
     "@nomicfoundation/hardhat-verify": "2.0.13",
     "@nomiclabs/hardhat-ethers": "2.2.3",
@@ -62,6 +63,10 @@
     "ts-node": "10.9.2",
     "typechain": "8.3.2",
     "typescript": "4.9.4"
+  },
+  "resolutions": {
+    "whatwg-url": "14.2.0",
+    "ethereumjs-abi": "https://github.com/ethereumjs/ethereumjs-abi.git#commit=ee3994657fa7a427238e6ba92a84d0b529bbcde0"
   },
   "packageManager": "yarn@4.10.3+sha512.c38cafb5c7bb273f3926d04e55e1d8c9dfa7d9c3ea1f36a4868fa028b9e5f72298f0b7f401ad5eb921749eb012eb1c3bb74bf7503df3ee43fd600d14a018266f"
 }

@@ -3,4 +3,6 @@
 @openzeppelin-v5/=lib/openzeppelin-v5/contracts/
 @openzeppelin/contracts-upgradeable/=node_modules/@openzeppelin/contracts-upgradeable/
 @openzeppelin/contracts/=node_modules/@openzeppelin/contracts/
+@openzeppelin/contracts-5.0.2/=node_modules/@openzeppelin/contracts-5.0.2/
+@openzeppelin/contracts-upgradeable-5.0.2/=node_modules/@openzeppelin/contracts-upgradeable-5.0.2/
 @openzeppelin/=node_modules/@openzeppelin/
