@@ -76,25 +76,22 @@ library AaveV3Logic {
     }
 
     /**
-     * @notice Returns the unborrowed liquid cash currently held by the Aave V3 `aToken` reserve
-     * @dev Returns 0 if the pool/aToken is unconfigured or if the reserve is paused on Aave V3
+     * @notice Returns the unborrowed liquid cash currently available in the Aave V3 reserve
+     * @dev Returns 0 if the reserve is unconfigured or paused on Aave V3. Uses the pool's virtual balance
+     * because Aave reverts when more than that is withdrawn. The `aToken`'s own token balance can be higher,
+     * as it includes tokens sent to it directly.
      * @param _pool Aave V3 Pool address
      * @param _underlyingAsset ERC-20 underlying asset address
-     * @param _aToken Aave V3 `aToken` contract address
      * @return uint256 Available underlying cash in the Aave V3 reserve
      */
-    function getAvailableLiquidity(
-        address _pool,
-        address _underlyingAsset,
-        address _aToken
-    ) internal view returns (uint256) {
+    function getAvailableLiquidity(address _pool, address _underlyingAsset) internal view returns (uint256) {
         if ((IAaveV3Pool(_pool).getConfiguration(_underlyingAsset).data & AAVE_V3_PAUSED_MASK) != 0) return 0;
-        return IERC20(_underlyingAsset).balanceOf(_aToken);
+        return IAaveV3Pool(_pool).getVirtualUnderlyingBalance(_underlyingAsset);
     }
 
     /**
      * @notice Supplies pre-approved `_amount` of ERC-20 `_supplyAsset` to Aave V3 `_pool` on behalf of `address(this)`
-     * @dev Measures actual `aToken` balance increase (`postAToken - preAToken`) so caller can reconcile
+     * @dev Measures actual `aToken` balance increase (`postAToken - preAToken`) so caller can bound
      * any `rayDiv` scaled-balance mint truncation via `_recordPrincipalSupplied`.
      * @param _pool Aave V3 Pool address
      * @param _aToken Aave V3 `aToken` contract address
@@ -147,7 +144,7 @@ library AaveV3Logic {
             if (
                 _maxFallbackCap != 0 &&
                 available <= _maxFallbackCap &&
-                getAvailableLiquidity(_pool, _reserveAsset, _aToken) >= available
+                getAvailableLiquidity(_pool, _reserveAsset) >= available
             ) {
                 withdrawn = IAaveV3Pool(_pool).withdraw(_reserveAsset, type(uint256).max, _to);
             } else {

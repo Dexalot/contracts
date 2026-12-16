@@ -432,7 +432,7 @@ describe("AvalancheYieldAdapter", () => {
         await usdt.connect(owner).approve(mockQiUsdt.address, Utils.toWei("5"));
         await mockQiUsdt.connect(owner).accrueYield(avalancheYieldAdapter.address, Utils.toWei("5"));
 
-        const expectedHarvest = Utils.toWei("5").sub(1);
+        const expectedHarvest = Utils.toWei("5").sub(2);
         await avalancheYieldAdapter.harvestYield(USDT);
         debugLog(
             "6.2 After USDT harvest -> bridgeFeeCollected:",
@@ -480,7 +480,7 @@ describe("AvalancheYieldAdapter", () => {
         expect(await avalancheYieldAdapter.callStatic.getAccruedYieldBySymbol(AVAX)).to.equal(Utils.toWei("4"));
         expect(await avalancheYieldAdapter.callStatic.getTotalUnderlying(ethers.constants.AddressZero)).to.equal(Utils.toWei("84"));
 
-        const expectedHarvest = Utils.toWei("4").sub(1);
+        const expectedHarvest = Utils.toWei("4").sub(2);
         await auditStep("7.1 Harvest 4 AVAX BENQI yield -> bridgeFeeCollected", avaxCtx(), async () => {
             const tx = await avalancheYieldAdapter.harvestYield(AVAX);
             await expect(tx)
@@ -625,22 +625,36 @@ describe("AvalancheYieldAdapter", () => {
         debugLog("9.1 All market disablement, error code, and adapter detachment checks verified");
     });
 
-    it("Should reconcile AvalancheYieldAdapter principal on mint rounding, enforce supply loss cap, and allow unified dust tolerance on withdraw", async () => {
+    it("Should revoke the old adapter's token allowances when it is replaced", async () => {
+        const usdt = await f.deployMockToken("USDT", 18);
+        const USDT = Utils.fromUtf8("USDT");
+        await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
+        await f.addAvalancheBenqiMarket(portfolioMain, avalancheYieldAdapter, usdt, "BENQI USDT", "qiUSDT", 8000);
+        expect(await usdt.allowance(portfolioMain.address, avalancheYieldAdapter.address)).to.equal(ethers.constants.MaxUint256);
+
+        await portfolioMain.setYieldAdapter(avalancheYieldAdapter.address);
+        expect(await usdt.allowance(portfolioMain.address, avalancheYieldAdapter.address)).to.equal(ethers.constants.MaxUint256);
+
+        await portfolioMain.setYieldAdapter(ethers.constants.AddressZero);
+        expect(await usdt.allowance(portfolioMain.address, avalancheYieldAdapter.address)).to.equal(0);
+    });
+
+    it("Should keep AvalancheYieldAdapter principal on mint rounding, enforce supply loss cap, and allow unified dust tolerance on withdraw", async () => {
         markSyntheticDriftTest(); // Intentionally leaves >maxDust storage shortfall on usdt in mockQiUsdt
-        debugLog("\n=== [Test 10] Stateless Mint Rounding Reconciliation, Supply Loss Cap & Unified Dust Tolerance ===");
+        debugLog("\n=== [Test 10] Mint Rounding Left In Principal, Supply Loss Cap & Unified Dust Tolerance ===");
         const usdt = await f.deployMockToken("USDT", 18);
         const USDT = Utils.fromUtf8("USDT");
         await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
         const mockQiUsdt = await f.addAvalancheBenqiMarket(portfolioMain, avalancheYieldAdapter, usdt, "BENQI USDT", "qiUSDT", 10000);
 
-        // 1. Simulate 1-wei Compound mint rounding loss -> rebalanceYield reconciles principalStaked to 100e18 - 1
+        // 1. Simulate 1-wei Compound mint rounding loss -> principalStaked stays 100e18, the position is 1 wei lower
         await mockQiUsdt.setMockMintRoundingLoss(1);
         await usdt.mint(portfolioMain.address, Utils.toWei("100"));
         await avalancheYieldAdapter.rebalanceYield(USDT);
 
-        const reconciledPrincipal = Utils.toWei("100").sub(1);
-        debugLog("10.1 After 1-wei mint loss -> reconciled principal:", fmt(await avalancheYieldAdapter.principalStaked(usdt.address)));
-        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(reconciledPrincipal);
+        const credited = Utils.toWei("100").sub(1);
+        debugLog("10.1 After 1-wei mint loss -> principal:", fmt(await avalancheYieldAdapter.principalStaked(usdt.address)));
+        expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(Utils.toWei("100"));
 
         // 2. Simulate postUnderlying <= preUnderlying -> reverts with MintFailed(0)
         await mockQiUsdt.setMockMintRoundingLoss(100);
@@ -651,15 +665,14 @@ describe("AvalancheYieldAdapter", () => {
             .withArgs(0);
         await mockQiUsdt.setMockMintRoundingLoss(0);
 
-        // Remove the extra 99 wei so rebalancing 1 wei brings principalStaked == 100e18
+        // Remove the extra 100 wei again
         await ethers.provider.send("hardhat_impersonateAccount", [portfolioMain.address]);
         const portfolioSigner = await ethers.getSigner(portfolioMain.address);
         await f.setHardhatBalance(portfolioSigner, Utils.toWei("1"));
-        await usdt.connect(portfolioSigner).transfer(owner.address, 99);
-        await avalancheYieldAdapter.rebalanceYield(USDT);
+        await usdt.connect(portfolioSigner).transfer(owner.address, 100);
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(Utils.toWei("100"));
 
-        const expectedHex = ethers.utils.hexZeroPad(Utils.toWei("100").toHexString(), 32);
+        const expectedHex = ethers.utils.hexZeroPad(credited.toHexString(), 32);
         let underlyingSlotKey = "";
         for (let slot = 5; slot <= 12; slot++) {
             const candidateKey = ethers.utils.solidityKeccak256(["uint256", "uint256"], [avalancheYieldAdapter.address, slot]);
@@ -671,15 +684,9 @@ describe("AvalancheYieldAdapter", () => {
         }
         expect(underlyingSlotKey).to.not.equal("");
 
-        await ethers.provider.send("hardhat_setStorageAt", [
-            mockQiUsdt.address,
-            underlyingSlotKey,
-            ethers.utils.hexZeroPad(reconciledPrincipal.toHexString(), 32),
-        ]);
-
         await expect(avalancheYieldAdapter.connect(portfolioSigner).onWithdraw(usdt.address, Utils.toWei("100")))
             .to.emit(avalancheYieldAdapter, "Withdrawn")
-            .withArgs(usdt.address, reconciledPrincipal);
+            .withArgs(usdt.address, credited);
         expect(await avalancheYieldAdapter.principalStaked(usdt.address)).to.equal(0);
         await usdt.connect(portfolioSigner).transfer(owner.address, await usdt.balanceOf(portfolioMain.address));
         await ethers.provider.send("hardhat_stopImpersonatingAccount", [portfolioMain.address]);
@@ -1153,7 +1160,7 @@ describe("AvalancheYieldAdapter", () => {
         await usdc.connect(owner).approve(mockAaveV4Spoke.address, yieldAmt);
         await mockAaveV4Spoke.connect(owner).accrueYield(usdc.address, avalancheYieldAdapter.address, yieldAmt);
 
-        const expectedHarvest = yieldAmt.sub(1);
+        const expectedHarvest = yieldAmt.sub(2);
         await auditStep("16.2 Harvest 50 USDC Aave V4 yield -> bridgeFeeCollected", usdcV4Ctx, async () =>
             avalancheYieldAdapter.harvestYield(USDC)
         );
@@ -1263,7 +1270,7 @@ describe("AvalancheYieldAdapter", () => {
         await wavax.connect(owner).approve(mockAaveV4Spoke.address, Utils.toWei("4"));
         await mockAaveV4Spoke.connect(owner).accrueYield(wavax.address, avalancheYieldAdapter.address, Utils.toWei("4"));
 
-        const expectedHarvest = Utils.toWei("4").sub(1);
+        const expectedHarvest = Utils.toWei("4").sub(2);
         await auditStep("18.2 Harvest 4 AVAX yield from Aave V4 WAVAX (auto-unwrap -> native)", avaxWavaxCtx, async () =>
             avalancheYieldAdapter.harvestYield(AVAX)
         );
@@ -1596,7 +1603,7 @@ describe("AvalancheYieldAdapter", () => {
         await mockAaveV3Pool.connect(owner).accrueYield(usdc.address, avalancheYieldAdapter.address, usdcYield);
 
         await avalancheYieldAdapter.harvestYield(USDC);
-        expect(await portfolioMain.bridgeFeeCollected(USDC)).to.equal(usdcYield.sub(1));
+        expect(await portfolioMain.bridgeFeeCollected(USDC)).to.equal(usdcYield.sub(2));
 
         const MockRewardsFactory = await ethers.getContractFactory("MockAaveRewardsController");
         const mockRewards = await MockRewardsFactory.deploy();
@@ -1634,7 +1641,7 @@ describe("AvalancheYieldAdapter", () => {
         await wavax.connect(owner).approve(mockAaveV3Pool.address, Utils.toWei("3"));
         await mockAaveV3Pool.connect(owner).accrueYield(wavax.address, avalancheYieldAdapter.address, Utils.toWei("3"));
         await avalancheYieldAdapter.harvestYield(AVAX);
-        expect(await portfolioMain.bridgeFeeCollected(AVAX)).to.equal(Utils.toWei("3").sub(1));
+        expect(await portfolioMain.bridgeFeeCollected(AVAX)).to.equal(Utils.toWei("3").sub(2));
 
         // Shortfall withdrawal of 50 native AVAX (> 20 idle) auto-unwraps 30 WAVAX from Aave V3 -> native AVAX!
         await f.withdrawToken(portfolioSub, trader1, AVAX, 18, "50");

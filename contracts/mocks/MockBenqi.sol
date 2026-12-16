@@ -57,8 +57,11 @@ contract MockQiToken is ERC20 {
         require(underlyingBalances[msg.sender] >= redeemAmount, "MockQiToken: insufficient underlying");
 
         uint256 actualRedeem = redeemAmount > mockRedeemRoundingLoss ? redeemAmount - mockRedeemRoundingLoss : 0;
+        // qiTokens burn pro rata, so accrued yield keeps some of them
+        uint256 burnAmt = actualRedeem > 0
+            ? (balanceOf(msg.sender) * actualRedeem) / underlyingBalances[msg.sender]
+            : 0;
         underlyingBalances[msg.sender] -= actualRedeem;
-        uint256 burnAmt = balanceOf(msg.sender) >= actualRedeem ? actualRedeem : balanceOf(msg.sender);
         if (burnAmt > 0) {
             _burn(msg.sender, burnAmt);
         }
@@ -117,8 +120,10 @@ contract MockQiAvax is ERC20 {
         if (mockRedeemErrorCode != 0) return mockRedeemErrorCode;
         require(underlyingBalances[msg.sender] >= redeemAmount, "MockQiAvax: insufficient underlying");
 
+        uint256 burnAmt = redeemAmount > 0
+            ? (balanceOf(msg.sender) * redeemAmount) / underlyingBalances[msg.sender]
+            : 0;
         underlyingBalances[msg.sender] -= redeemAmount;
-        uint256 burnAmt = balanceOf(msg.sender) >= redeemAmount ? redeemAmount : balanceOf(msg.sender);
         if (burnAmt > 0) {
             _burn(msg.sender, burnAmt);
         }

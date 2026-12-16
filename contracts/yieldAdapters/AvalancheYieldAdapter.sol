@@ -334,7 +334,8 @@ contract AvalancheYieldAdapter is AaveYieldAdapter {
      * @notice Redeems up to `_amount` of `_token` from a BENQI `qiToken` / `qiAVAX` market and forwards to `_recipient`
      * @dev Clamps redemption to `balanceOfUnderlying(address(this))`, verifies `redeemUnderlying` returns `0`
      * (reverting with `RedeemFailed(status)` otherwise), measures actual balance delta received, and transfers
-     * native AVAX or ERC-20 proceeds to `_recipient`.
+     * native AVAX or ERC-20 proceeds to `_recipient`. Amounts worth less than one `qiToken` unit are raised to
+     * one unit, because BENQI reverts when the redemption rounds down to zero `qiToken`.
      * @param _token Underlying ERC-20 address, or `address(0)` for native AVAX
      * @param _qiTokenAddr Target BENQI `qiToken` address
      * @param _amount Requested underlying amount to redeem
@@ -350,6 +351,9 @@ contract AvalancheYieldAdapter is AaveYieldAdapter {
         uint256 available = IQiToken(_qiTokenAddr).balanceOfUnderlying(address(this));
         withdrawn = _amount > available ? available : _amount;
         if (withdrawn == 0) return 0;
+
+        uint256 unit = available / IERC20(_qiTokenAddr).balanceOf(address(this)) + 1;
+        if (withdrawn < unit) withdrawn = UtilsLibrary.min(unit, available);
 
         uint256 preBal = _getBalance(_token);
         uint256 status = IQiToken(_qiTokenAddr).redeemUnderlying(withdrawn);

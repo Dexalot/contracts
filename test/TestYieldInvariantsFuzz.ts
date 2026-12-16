@@ -279,7 +279,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 desc += ` admin setYieldStakeBps(${symName}, ${bps})`;
                 await auditStep(desc, ctx, () => portfolioMain.setYieldStakeBps(sym, bps));
             } else if (action === "ACCRUE_YIELD") {
-                // Mix 1-wei / sub-dust yield and normal yield to stress 1-wei harvest cushion
+                // Mix 1-wei / sub-dust yield and normal yield to stress the 2-wei harvest cushion
                 const rawYield =
                     rng.nextFloat() < 0.35
                         ? BigNumber.from(rng.nextInt(1, 25))
@@ -297,7 +297,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 const staked = await adapter.principalStaked(tokenAddr);
                 const poolLiq = await adapter.getAvailableLiquidity(tokenAddr);
                 desc += ` keeper harvestYield(${symName})`;
-                if (totalUnd.lte(staked.add(1)) || poolLiq.isZero()) {
+                if (totalUnd.lte(staked.add(2)) || poolLiq.isZero()) {
                     desc += " [expect NoYieldAvailable]";
                     await expect(auditStep(desc, ctx, () => adapter.harvestYield(sym))).to.be.revertedWithCustomError(
                         adapter,
@@ -385,7 +385,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         ] as Array<[string, number, string]>) {
             const und = await adapter.callStatic.getTotalUnderlying(addr);
             const stk = await adapter.principalStaked(addr);
-            if (und.gt(stk.add(1))) {
+            if (und.gt(stk.add(2))) {
                 await adapter.harvestYield(sym);
             }
             for (const t of [trader1, trader2]) {
@@ -616,7 +616,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 const staked = await adapter.principalStaked(token.address);
                 const poolLiq = await adapter.getAvailableLiquidity(token.address);
                 desc += ` keeper harvestYield`;
-                if (totalUnd.lte(staked.add(1)) || poolLiq.isZero()) {
+                if (totalUnd.lte(staked.add(2)) || poolLiq.isZero()) {
                     desc += " [expect NoYieldAvailable]";
                     await expect(auditStep(desc, ctx, () => adapter.harvestYield(hostSym))).to.be.revertedWithCustomError(
                         adapter,
@@ -704,7 +704,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         ] as Array<[Contract, Contract, Contract, number, string, string, number]>) {
             const und = await adapter.callStatic.getTotalUnderlying(tok.address);
             const stk = await adapter.principalStaked(tok.address);
-            if (und.gt(stk.add(1))) {
+            if (und.gt(stk.add(2))) {
                 await adapter.harvestYield(hostSym);
             }
             for (const t of [trader1, trader2]) {
@@ -925,7 +925,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
                 const staked = await adapter.principalStaked(tokenAddr);
                 const poolLiq = await adapter.getAvailableLiquidity(tokenAddr);
                 desc += ` keeper harvestYield`;
-                if (totalUnd.lte(staked.add(1)) || poolLiq.isZero()) {
+                if (totalUnd.lte(staked.add(2)) || poolLiq.isZero()) {
                     desc += " [expect NoYieldAvailable]";
                     await expect(auditStep(desc, ctx, () => adapter.harvestYield(sym))).to.be.revertedWithCustomError(
                         adapter,
@@ -1018,7 +1018,7 @@ describe("Yield Adapter Stateful Invariant Fuzzing (Idea #4)", function () {
         ] as Array<[string, number, string]>) {
             const und = await adapter.callStatic.getTotalUnderlying(addr);
             const stk = await adapter.principalStaked(addr);
-            if (und.gt(stk.add(1))) {
+            if (und.gt(stk.add(2))) {
                 await adapter.harvestYield(sym);
             }
             for (const t of [trader1, trader2]) {

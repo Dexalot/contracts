@@ -243,6 +243,11 @@ describe("AaveYieldAdapter (Unified Aave V3 + Aave V4 Router)", () => {
             Utils.parseUnits("800", token_decimals)
         );
 
+        // tokens sent straight to the aToken cannot be withdrawn, so they are not available liquidity
+        await mockAavePool.setDonatedUnderlying(weth.address, Utils.toWei("1"));
+        expect(await aaveYieldAdapter.getAvailableLiquidity(weth.address)).to.equal(Utils.toWei("79"));
+        await mockAavePool.setDonatedUnderlying(weth.address, 0);
+
         // 2. Accrue & harvest yield on both Aave V3 (WETH) and Aave V4 (USDT)
         await weth.connect(owner).deposit({ value: Utils.toWei("2") });
         await weth.connect(owner).approve(mockAavePool.address, Utils.toWei("2"));
@@ -260,8 +265,8 @@ describe("AaveYieldAdapter (Unified Aave V3 + Aave V4 Router)", () => {
             aaveYieldAdapter.harvestYield(USDT)
         );
 
-        expect(await portfolioArb.bridgeFeeCollected(WETH)).to.equal(Utils.toWei("2").sub(1));
-        expect(await portfolioArb.bridgeFeeCollected(USDT)).to.equal(usdtYield.sub(1));
+        expect(await portfolioArb.bridgeFeeCollected(WETH)).to.equal(Utils.toWei("2").sub(2));
+        expect(await portfolioArb.bridgeFeeCollected(USDT)).to.equal(usdtYield.sub(2));
 
         // 3. Shortfall withdrawals across both venues
         await auditStep("Withdraw 60 ETH (20 idle + 40 Aave V3 shortfall)", wethCtx(), () =>
@@ -553,7 +558,7 @@ describe("AaveYieldAdapter (Unified Aave V3 + Aave V4 Router)", () => {
         await expect(aaveYieldAdapter.withdrawPrincipalToPortfolio(weth.address)).to.be.reverted;
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 0);
 
-        // Harvest yield normally (leaves 1-wei cushion so `available == principalStaked + 1`)
+        // Harvest yield normally (leaves a 2-wei cushion, so `available == principalStaked + 2`)
         await aaveYieldAdapter.harvestYield(WETH);
 
         // 3) `getAvailableLiquidity < available` when `burnExtra == 1` -> skips max fallback and bubbles revert
@@ -602,7 +607,7 @@ describe("AaveYieldAdapter (Unified Aave V3 + Aave V4 Router)", () => {
             "MockAaveV4Spoke: share burn ceil rounding"
         );
 
-        // Harvest yield normally (leaves 1-unit cushion so `available == principalStaked + 1`)
+        // Harvest yield normally (leaves a 2-unit cushion, so `available == principalStaked + 2`)
         await mockAaveV4Spoke.setRevertFiniteWithdraw(usdtReserveId, false);
         await aaveYieldAdapter.harvestYield(USDT);
 

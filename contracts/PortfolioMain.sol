@@ -638,8 +638,8 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
 
     /**
      * @notice Sets or updates the YieldAdapter address
-     * @dev Only callable by DEFAULT_ADMIN_ROLE. Before replacing an active adapter, admins should
-     * call `setYieldStakeBps(symbol, 0)` for all staked tokens to revoke ERC-20 allowances,
+     * @dev Only callable by DEFAULT_ADMIN_ROLE. Revokes the old adapter's ERC-20 allowances. Before
+     * replacing an active adapter, admins should call `setYieldStakeBps(symbol, 0)` for all staked tokens,
      * harvest accrued interest via `harvestYield`, and withdraw principal via
      * `withdrawPrincipalToPortfolio` (enforced by `hasStakedPrincipal()`).
      * @param _yieldAdapter Address of the YieldAdapter (or address(0) to disable)
@@ -651,6 +651,14 @@ contract PortfolioMain is Portfolio, IPortfolioMain {
         IYieldAdapter oldAdapter = yieldAdapter;
         if (address(oldAdapter) != address(0) && address(oldAdapter) != _yieldAdapter) {
             if (oldAdapter.hasStakedPrincipal()) revert DexalotErrors.NonZeroBalance();
+            uint256 len = tokenList.length();
+            for (uint256 i = 0; i < len; ++i) {
+                IERC20Upgradeable token = tokenMap[tokenList.at(i)];
+                // native has no ERC-20 entry
+                if (address(token) != address(0) && token.allowance(address(this), address(oldAdapter)) > 0) {
+                    token.safeApprove(address(oldAdapter), 0);
+                }
+            }
         }
         emit AddressSet("PORTFOLIO", "P-SET-YIELDADAPTER", address(oldAdapter), _yieldAdapter);
         yieldAdapter = IYieldAdapter(_yieldAdapter);

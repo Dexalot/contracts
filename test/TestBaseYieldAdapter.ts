@@ -337,8 +337,8 @@ describe("BaseYieldAdapter", () => {
             .to.be.revertedWithCustomError(avalancheYieldAdapter, "NoYieldAvailable");
     });
 
-    it("Should cap supply rounding loss, clamp <=maxRoundingDust vs leave >maxRoundingDust unmasked on withdraw, and clear sub-share residual in withdrawPrincipalToPortfolio", async () => {
-        debugLog("\n=== [Base Test 5] Stateless Supply Loss Cap, Drift Clamping vs Unmasked Discrepancy & Sub-Share Clear ===");
+    it("Should cap supply rounding loss, leave rounding drift in principal on withdraw, and clear sub-share residual in withdrawPrincipalToPortfolio", async () => {
+        debugLog("\n=== [Base Test 5] Stateless Supply Loss Cap, Drift Left In Principal & Sub-Share Clear ===");
         const usdt = await f.deployMockToken("USDT", 18);
         const USDT = Utils.fromUtf8("USDT");
         await f.addToken(portfolioMain, portfolioSub, usdt, 0.5);
@@ -363,16 +363,17 @@ describe("BaseYieldAdapter", () => {
             .to.be.revertedWithCustomError(avalancheYieldAdapter, "MintFailed")
             .withArgs(excessiveLoss);
 
-        // 2. Supply 100 USDT with 10 wei mint rounding loss (<= 1e11) -> principalStaked = 100e18 - 10
+        // 2. Supply 100 USDT with 10 wei mint rounding loss (<= 1e11) -> principalStaked stays 100e18
         await mockQiUsdt.setMockMintRoundingLoss(10);
         await avalancheYieldAdapter.rebalanceYield(USDT);
         await mockQiUsdt.setMockMintRoundingLoss(0);
         const curPrincipal = await avalancheYieldAdapter.principalStaked(usdt.address);
         debugLog("5.3 After 100 USDT rebalance w/ 10 wei mint loss -> principal:", fmt(curPrincipal));
-        expect(curPrincipal).to.equal(Utils.toWei("100").sub(10));
+        expect(curPrincipal).to.equal(Utils.toWei("100"));
+        const credited = curPrincipal.sub(10);
 
         // Locate underlyingBalances[avalancheYieldAdapter] slot in mockQiUsdt
-        const expectedHex = ethers.utils.hexZeroPad(curPrincipal.toHexString(), 32);
+        const expectedHex = ethers.utils.hexZeroPad(credited.toHexString(), 32);
         let slotKey = "";
         for (let slot = 5; slot <= 12; slot++) {
             const candidate = ethers.utils.solidityKeccak256(["uint256", "uint256"], [avalancheYieldAdapter.address, slot]);
@@ -387,28 +388,28 @@ describe("BaseYieldAdapter", () => {
         const pmSigner = await ethers.getSigner(portfolioMain.address);
         await f.setHardhatBalance(pmSigner, Utils.toWei("1"));
 
-        // 3a. Drift <= maxRoundingDust (e.g., 5 wei) IS clamped down to remainingUnderlying
+        // 3a. Drift <= maxRoundingDust stays in principal, later yield makes up for it
         await ethers.provider.send("hardhat_setStorageAt", [
             mockQiUsdt.address,
             slotKey,
-            ethers.utils.hexZeroPad(curPrincipal.sub(5).toHexString(), 32),
+            ethers.utils.hexZeroPad(credited.sub(5).toHexString(), 32),
         ]);
         await avalancheYieldAdapter.connect(pmSigner).onWithdraw(usdt.address, Utils.toWei("10"));
-        const clampedPrincipal = await avalancheYieldAdapter.principalStaked(usdt.address);
-        debugLog("5.4 After 5-wei (<= maxDust) partial withdraw -> clamped principal:", fmt(clampedPrincipal));
-        expect(clampedPrincipal).to.equal(curPrincipal.sub(5).sub(Utils.toWei("10")));
+        const principalAfterDrift = await avalancheYieldAdapter.principalStaked(usdt.address);
+        debugLog("5.4 After 5-wei (<= maxDust) partial withdraw -> principal:", fmt(principalAfterDrift));
+        expect(principalAfterDrift).to.equal(curPrincipal.sub(Utils.toWei("10")));
 
-        // 3b. Discrepancy > maxRoundingDust (1e11 + 5 wei) is NOT clamped (left unmasked for admin inspection / reconcilePrincipal)
+        // 3b. Discrepancy > maxRoundingDust (1e11 + 5 wei) is left as well (unmasked for admin inspection / reconcilePrincipal)
         const largeDiscrepancy = maxDust18.add(5);
         await ethers.provider.send("hardhat_setStorageAt", [
             mockQiUsdt.address,
             slotKey,
-            ethers.utils.hexZeroPad(clampedPrincipal.sub(largeDiscrepancy).toHexString(), 32),
+            ethers.utils.hexZeroPad(principalAfterDrift.sub(largeDiscrepancy).toHexString(), 32),
         ]);
         await avalancheYieldAdapter.connect(pmSigner).onWithdraw(usdt.address, Utils.toWei("10"));
         const unmaskedPrincipal = await avalancheYieldAdapter.principalStaked(usdt.address);
         debugLog("5.5 After >maxDust discrepancy partial withdraw -> unmasked principal:", fmt(unmaskedPrincipal));
-        expect(unmaskedPrincipal).to.equal(clampedPrincipal.sub(Utils.toWei("10")));
+        expect(unmaskedPrincipal).to.equal(principalAfterDrift.sub(Utils.toWei("10")));
 
         // Restore underlyingBalances[adapter] to match unmaskedPrincipal so redeemRoundingLoss leaves remainingUnderlying > 0
         await ethers.provider.send("hardhat_setStorageAt", [
@@ -704,7 +705,7 @@ describe("BaseYieldAdapter", () => {
         await avalancheYieldAdapter.rebalanceYield(AVAX);
         await mockQiAvax.setMockMintRoundingLoss(0);
         debugLog("10.2 Native AVAX rebalance w/ 1-wei mint loss -> principalStaked:", fmt(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)));
-        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80").sub(1));
+        expect(await avalancheYieldAdapter.principalStaked(ethers.constants.AddressZero)).to.equal(Utils.toWei("80"));
         await avalancheYieldAdapter.withdrawPrincipalToPortfolio(ethers.constants.AddressZero);
 
         // 3. Zero remainingUnderlying on partial onWithdraw
@@ -757,7 +758,7 @@ describe("BaseYieldAdapter", () => {
             fmt(await aaveYieldAdapter.principalStaked(weth.address)),
             "| totalUnderlying:",
             fmt(await aaveYieldAdapter.callStatic.getTotalUnderlying(weth.address)),
-            "| burnExtra: 2 wei"
+            "| burnExtra: 3 wei"
         );
         // Verify Aave V3 paused reserve returns 0 available liquidity (AAVE_V3_PAUSED_MASK)
         expect(await aaveYieldAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
@@ -766,7 +767,10 @@ describe("BaseYieldAdapter", () => {
         await (mockAavePool as any).setReservePaused(weth.address, false);
         expect(await aaveYieldAdapter.getAvailableLiquidity(weth.address)).to.be.gt(0);
 
+        // the 2-wei cushion absorbs a 2-wei rounding loss, a larger one still reverts
         await mockAavePool.setBurnExtraOnWithdraw(weth.address, 2);
+        await aaveYieldAdapter.callStatic.harvestYield(WETH);
+        await mockAavePool.setBurnExtraOnWithdraw(weth.address, 3);
         await expect(aaveYieldAdapter.harvestYield(WETH))
             .to.be.revertedWithCustomError(aaveYieldAdapter, "NoYieldAvailable");
         debugLog("10.5 AFTER harvest -> reverted with NoYieldAvailable (post-withdraw underlying < principal)");
@@ -900,10 +904,10 @@ describe("BaseYieldAdapter", () => {
         await v4Token.connect(owner).approve(spoke.address, Utils.toWei("20"));
         await spoke.connect(owner).accrueYield(v4Token.address, avalancheYieldAdapter.address, Utils.toWei("20"));
 
-        // AaveV4Logic L156: actualReceived < withdrawn (shortfall = 1 V4USD -> receives 19 V4USD - 1 wei)
+        // AaveV4Logic L156: actualReceived < withdrawn (shortfall = 1 V4USD -> receives 19 V4USD - 2 wei)
         const assetId = await hub.tokenToAssetId(v4Token.address);
         await hub.setTransferShortfall(assetId, Utils.toWei("1"));
-        const expectedHarvest = Utils.toWei("19").sub(1);
+        const expectedHarvest = Utils.toWei("19").sub(2);
         await expect(avalancheYieldAdapter.harvestYield(V4USD))
             .to.emit(avalancheYieldAdapter, "YieldHarvested")
             .withArgs(V4USD, v4Token.address, expectedHarvest, expectedHarvest);

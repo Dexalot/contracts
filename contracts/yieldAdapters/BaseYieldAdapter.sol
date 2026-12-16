@@ -94,7 +94,8 @@ abstract contract BaseYieldAdapter is
     /**
      * @notice Tracks exact user principal staked per underlying asset (`address(0)` for native gas token)
      * @dev Invariant: `PortfolioMain idle user balance (excluding bridgeFeeCollected) + principalStaked`
-     * backs `PortfolioSub tokenTotals` (within `UtilsLibrary.maxRoundingDust` per lending-protocol rounding)
+     * backs `PortfolioSub tokenTotals`. Lending-protocol rounding (up to 2 units per supply or withdrawal on Aave)
+     * is not written off here, so the position can sit slightly below principal until yield makes up for it
      */
     mapping(address => uint256) public principalStaked;
 
@@ -377,23 +378,23 @@ abstract contract BaseYieldAdapter is
     }
 
     /**
-     * @notice Harvests accrued yield above `principalStaked` (retaining a 1-wei rounding cushion and
+     * @notice Harvests accrued yield above `principalStaked` (retaining a 2-wei rounding cushion and
      * capped by `getAvailableLiquidity`) and credits it to `PortfolioMain.bridgeFeeCollected`
      * @dev No `l1Decimals` truncation is needed because harvested yield stays on the host chain
      * and is later withdrawn by admin via `collectBridgeFees`.
      * Increments `totalYieldWithdrawn[tokenAddr]` with cumulative harvested interest.
      *
-     * DESIGN CHOICE (Protocol-Owned Yield & 1-Wei Cushion):
+     * DESIGN CHOICE (Protocol-Owned Yield & 2-Wei Cushion):
      * - Accrued lending interest is protocol-owned revenue credited to `bridgeFeeCollected` rather
      * than distributed to depositors, keeping L1 user balances 1:1 backed by `userIdle + principalStaked`
      * without cross-chain rebase/index accounting.
-     * - Intentionally retains a 1-wei cushion above `principalStaked` (and enforces a post-withdraw
+     * - Intentionally retains a 2-wei cushion above `principalStaked` (and enforces a post-withdraw
      * `getTotalUnderlying >= principal` check) so rebasing/rayMul/share-burn rounding never dips
      * into user principal.
      *
      * OPERATIONAL & KEEPER RUNBOOK:
      * - Off-chain keepers should simulate `harvestYield` via `eth_call` before broadcasting; it reverts
-     * with `NoYieldAvailable` when `totalUnderlying <= principalStaked + 1`, when market liquidity is `0`,
+     * with `NoYieldAvailable` when `totalUnderlying <= principalStaked + 2`, when market liquidity is `0`,
      * or when protocol share-burn ceil rounding would reduce remaining underlying below `principalStaked`.
      * - Adapter Detachment / Token Delisting Order: ALWAYS execute `harvestYield(_symbol)` while this
      * adapter is still active on `PortfolioMain` (`yieldAdapter() == address(this)`), the symbol is still
@@ -416,11 +417,12 @@ abstract contract BaseYieldAdapter is
         uint256 totalUnderlying = getTotalUnderlying(tokenAddr);
         uint256 principal = principalStaked[tokenAddr];
 
-        // Leave a 1-wei rounding cushion so protocol scaled-balance rounding (e.g., Aave rayMul/rayDiv
+        // Leave a 2-wei rounding cushion so protocol scaled-balance rounding (e.g., Aave rayMul/rayDiv
         // or BENQI share math) never leaves the remaining position below `principalStaked`.
-        if (totalUnderlying <= principal + 1) revert YieldErrors.NoYieldAvailable();
+        // Aave can burn up to 2 units more than it pays out while its liquidity index is below 2.
+        if (totalUnderlying <= principal + 2) revert YieldErrors.NoYieldAvailable();
 
-        uint256 yieldAmount = UtilsLibrary.min(totalUnderlying - principal - 1, getAvailableLiquidity(tokenAddr));
+        uint256 yieldAmount = UtilsLibrary.min(totalUnderlying - principal - 2, getAvailableLiquidity(tokenAddr));
         if (yieldAmount == 0) revert YieldErrors.NoYieldAvailable();
 
         // Redeem yield to this adapter first, then forward to PortfolioMain.creditYieldToBridgeFees
@@ -442,10 +444,9 @@ abstract contract BaseYieldAdapter is
     /**
      * @notice Reconciles `principalStaked[_token]` after a redemption returns `_withdrawn`
      * @dev Resets `principalStaked[_token]` to 0 if the entire tracked principal was redeemed or if the
-     * underlying lending position is empty (`remainingUnderlying == 0`). Clamps protocol scaled-balance
-     * or share rounding drift within `_maxRoundingDust(_token)` down to `remainingUnderlying` so
-     * partial withdrawals never leave `principalStaked` above actual underlying due to sub-cent dust,
-     * while leaving any larger discrepancy unmasked for admin inspection / `reconcilePrincipal`.
+     * underlying lending position is empty (`remainingUnderlying == 0`). Protocol rounding is not written
+     * off, as later yield covers it: writing it off on every rebalance adds up to more than
+     * `_maxRoundingDust(_token)`, after which the last user cannot withdraw.
      * @param _token Underlying asset address (`address(0)` for native gas token)
      * @param _withdrawn Actual underlying amount returned by `_withdraw`
      * @param _currentPrincipal Cached pre-withdrawal `principalStaked[_token]` value
@@ -455,21 +456,12 @@ abstract contract BaseYieldAdapter is
             principalStaked[_token] = 0;
             return;
         }
-        uint256 remainingUnderlying = getTotalUnderlying(_token);
-        if (remainingUnderlying == 0) {
-            principalStaked[_token] = 0;
-        } else {
-            uint256 newPrincipal = _currentPrincipal - _withdrawn;
-            if (newPrincipal > remainingUnderlying && newPrincipal - remainingUnderlying <= _maxRoundingDust(_token)) {
-                newPrincipal = remainingUnderlying;
-            }
-            principalStaked[_token] = newPrincipal;
-        }
+        principalStaked[_token] = getTotalUnderlying(_token) == 0 ? 0 : _currentPrincipal - _withdrawn;
     }
 
     /**
-     * @notice Statelessly verifies a protocol supply crediting `_credited` underlying units, reconciles
-     * sub-dust mint truncation on `principalStaked[_token]`, and emits `Supplied`
+     * @notice Statelessly verifies a protocol supply crediting `_credited` underlying units and emits `Supplied`.
+     * Sub-dust mint truncation stays in `principalStaked[_token]`, see `_recordPrincipalWithdrawn`
      * @dev Only reachable from `rebalanceYield` (`onlyAdminOrKeeper`), so external users can never
      * trigger or grief supply rounding truncation. Reverts with `MintFailed(0)` if `_credited == 0`
      * or `MintFailed(loss)` if single-supply truncation exceeds `_maxRoundingDust(_token)`.
@@ -482,7 +474,6 @@ abstract contract BaseYieldAdapter is
         if (_credited < _amount) {
             uint256 loss = _amount - _credited;
             if (loss > _maxRoundingDust(_token)) revert YieldErrors.MintFailed(loss);
-            principalStaked[_token] -= loss;
         }
         emit Supplied(_token, _credited);
     }

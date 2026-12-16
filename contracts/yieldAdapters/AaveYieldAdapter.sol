@@ -181,7 +181,7 @@ contract AaveYieldAdapter is BaseYieldAdapter {
         RouteConfig storage route = tokenRoutes[_token];
         Venue v = route.venue;
         if (v == Venue.AAVE_V3) {
-            return AaveV3Logic.getAvailableLiquidity(address(aavePool), _resolveAaveAsset(_token), route.target);
+            return AaveV3Logic.getAvailableLiquidity(address(aavePool), _resolveAaveAsset(_token));
         }
         if (v == Venue.AAVE_V4) return AaveV4Logic.getAvailableLiquidity(route.target, route.reserveId);
         return 0;
@@ -391,7 +391,7 @@ contract AaveYieldAdapter is BaseYieldAdapter {
     /**
      * @notice Routes a supply of `_amount` of `_token` to its configured Aave V3 or Aave V4 market
      * @dev Prepares the ERC-20 supply asset (auto-wrapping native AVAX on `AvalancheYieldAdapter`), sets exact
-     * allowance via `_forceApprove`, supplies through `AaveV3Logic` or `AaveV4Logic`, and reconciles any
+     * allowance via `_forceApprove`, supplies through `AaveV3Logic` or `AaveV4Logic`, and bounds any
      * sub-dust mint truncation via `_recordPrincipalSupplied`.
      * @param _token Underlying ERC-20 address (or `address(0)` on native-capable subclasses)
      * @param _amount Amount of underlying asset to supply

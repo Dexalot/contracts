@@ -41,6 +41,7 @@ interface IAaveV3Pool {
     function withdraw(address asset, uint256 amount, address to) external returns (uint256);
     function getReserveData(address asset) external view returns (ReserveData memory);
     function getConfiguration(address asset) external view returns (ReserveConfigurationMap memory);
+    function getVirtualUnderlyingBalance(address asset) external view returns (uint128);
 }
 
 /**

@@ -31,6 +31,12 @@ contract MockAaveV3Pool is IAaveV3Pool {
     mapping(address => address) public reserveATokens;
     mapping(address => uint256) public burnExtraOnWithdraw;
     mapping(address => uint256) public reserveConfigData;
+    // sent straight to the aToken, Aave leaves it out of the virtual balance
+    mapping(address => uint256) public donatedUnderlying;
+
+    function setDonatedUnderlying(address asset, uint256 amount) external {
+        donatedUnderlying[asset] = amount;
+    }
 
     function setBurnExtraOnWithdraw(address asset, uint256 extra) external {
         burnExtraOnWithdraw[asset] = extra;
@@ -59,6 +65,10 @@ contract MockAaveV3Pool is IAaveV3Pool {
     function getReserveData(address asset) external view override returns (ReserveData memory data) {
         data.configuration.data = reserveConfigData[asset];
         data.aTokenAddress = reserveATokens[asset];
+    }
+
+    function getVirtualUnderlyingBalance(address asset) external view override returns (uint128) {
+        return uint128(IERC20(asset).balanceOf(reserveATokens[asset]) - donatedUnderlying[asset]);
     }
 
     function getConfiguration(address asset) external view override returns (ReserveConfigurationMap memory cfg) {
